@@ -48,7 +48,13 @@ export interface InteractablePoint {
     | 'furnace_public'
     | 'festival'
     | 'mine_ladder'
-    | 'campfire';
+    | 'mine_chest'
+    | 'campfire'
+    | 'community_hall'
+    | 'forest_gate'
+    | 'greenhouse_locked'
+    | 'onsen'
+    | 'picnic';
   title?: string;
   text?: string;
 }
@@ -74,6 +80,7 @@ export interface MapDefinition {
   solid: boolean[][];
   water: boolean[][];
   tillable: boolean[][];
+  onsen?: boolean[][];
   portals: Portal[];
   interactables: InteractablePoint[];
   npcs: NpcDef[];
@@ -107,7 +114,7 @@ function stampRect(
   }
 }
 
-function buildFarmMap(): MapDefinition {
+function buildFarmMap(forestUnlocked = false, greenhouseUnlocked = false): MapDefinition {
   const W = 34;
   const H = 24;
   const stamps: TileStamp[] = [];
@@ -132,10 +139,12 @@ function buildFarmMap(): MapDefinition {
     }
   }
 
-  // Perimeter solid boundary (East exit y=10..12 to Village; South exit x=14..16 to Beach!)
+  // Perimeter solid boundary (North exit x=14..16 to Forest when unlocked; East y=10..12 to Village; South x=14..16 to Beach)
   for (let x = 0; x < W; x++) {
-    solid[0][x] = true;
-    solid[1][x] = true;
+    if (!forestUnlocked || x < 14 || x > 16) {
+      solid[0][x] = true;
+      solid[1][x] = true;
+    }
     if (x < 14 || x > 16) {
       solid[H - 1][x] = true;
       solid[H - 2][x] = true;
@@ -158,7 +167,9 @@ function buildFarmMap(): MapDefinition {
         : [[14, 15], [38, 39]];
 
   for (let x = 0; x < W; x += 2) {
-    stampRect(stamps, solid, 'nature', x, 0, tree2x2(x % 6 === 0 ? 'sakura' : x % 4 === 0 ? 'pine' : 'green'), 'decor', 0);
+    if (x < 14 || x > 16) {
+      stampRect(stamps, solid, 'nature', x, 0, tree2x2(x % 6 === 0 ? 'sakura' : x % 4 === 0 ? 'pine' : 'green'), 'decor', 0);
+    }
     if (x < 14 || x > 16) {
       stampRect(stamps, solid, 'nature', x, H - 2, tree2x2(x % 4 === 0 ? 'green' : 'pine'), 'decor', 0);
     }
@@ -182,6 +193,24 @@ function buildFarmMap(): MapDefinition {
     setDirt(x, 10);
     setDirt(x, 11);
   }
+  // North path toward Hutan Rahasia & Onsen (x=14..16, y=0..3)
+  for (let y = 0; y <= 3; y++) {
+    setDirt(14, y);
+    setDirt(15, y);
+    setDirt(16, y);
+  }
+  // If Forest Bridge is locked, show boulder barricade at y=1
+  if (!forestUnlocked) {
+    for (const bx of [14, 15, 16]) {
+      stamps.push({ sheet: 'nature', tx: bx, ty: 1, frame: 256, layer: 'decor', solid: true });
+      solid[1][bx] = true;
+    }
+  }
+  // Forest signpost at (13, 2)
+  stamps.push({ sheet: 'element', tx: 13, ty: 2, frame: 32, layer: 'decor', solid: true });
+  solid[2][13] = true;
+  tillable[2][13] = false;
+
   // Path to pond
   for (let y = 12; y <= 15; y++) setDirt(25, y);
   // Path south to Pantai Selatan (Beach)
@@ -213,12 +242,12 @@ function buildFarmMap(): MapDefinition {
     }
   }
 
-  // Cozy Animal Barn / Coop Shed at (23..25, 3..5) + Barn Sign at (21, 6)
+  // Cozy Animal Barn / Coop Shed at (22..24, 3..5) + Barn Sign at (21, 6)
   stampRect(
     stamps,
     solid,
     'house',
-    23,
+    22,
     3,
     [
       [26, 27, 28],
@@ -231,10 +260,38 @@ function buildFarmMap(): MapDefinition {
   stamps.push({ sheet: 'element', tx: 21, ty: 6, frame: 33, layer: 'decor', solid: true });
   solid[6][21] = true;
   for (let y = 3; y <= 7; y++) {
-    for (let x = 21; x <= 26; x++) {
+    for (let x = 21; x <= 25; x++) {
       if (tillable[y]?.[x] !== undefined) tillable[y][x] = false;
     }
   }
+
+  // Greenhouse Building (Rumah Kaca) at (27..30, 3..5), door at (28, 5)
+  stampRect(
+    stamps,
+    solid,
+    'house',
+    27,
+    3,
+    [
+      [12, 13, 14, 15],
+      [45, 46, 47, 48],
+      [78, 79, 80, 81],
+    ],
+    'decor',
+    0
+  );
+  if (greenhouseUnlocked) {
+    solid[5][28] = false;
+  }
+  for (let y = 3; y <= 7; y++) {
+    for (let x = 26; x <= 31; x++) {
+      if (tillable[y]?.[x] !== undefined) tillable[y][x] = false;
+    }
+  }
+  setDirt(28, 6);
+  setDirt(28, 7);
+  setDirt(28, 8);
+  setDirt(28, 9);
 
   // Shipping Bin right next to cottage at (11, 6)
   stamps.push({ sheet: 'element', tx: 11, ty: 6, frame: 19, layer: 'decor', solid: true });
@@ -297,27 +354,55 @@ function buildFarmMap(): MapDefinition {
     { tx: 15, ty: H - 1, toMap: 'beach', toTx: 13, toTy: 1, toDir: 'down' },
     { tx: 16, ty: H - 1, toMap: 'beach', toTx: 14, toTy: 1, toDir: 'down' },
   ];
+  if (forestUnlocked) {
+    portals.push(
+      { tx: 14, ty: 0, toMap: 'forest', toTx: 12, toTy: 18, toDir: 'up' },
+      { tx: 15, ty: 0, toMap: 'forest', toTx: 13, toTy: 18, toDir: 'up' },
+      { tx: 16, ty: 0, toMap: 'forest', toTx: 14, toTy: 18, toDir: 'up' }
+    );
+  }
+  if (greenhouseUnlocked) {
+    portals.push({ tx: 28, ty: 5, toMap: 'greenhouse', toTx: 7, toTy: 10, toDir: 'up' });
+  }
 
   const interactables: InteractablePoint[] = [
     { tx: 11, ty: 6, kind: 'shipping_bin', title: 'Kotak Kirim' },
     { tx: 5, ty: 6, kind: 'mailbox', title: 'Kotak Pos & Buku Kita' },
     { tx: 21, ty: 6, kind: 'barn', title: 'Kandang Ternak' },
-    { tx: 24, ty: 5, kind: 'barn', title: 'Kandang Ternak' },
+    { tx: 23, ty: 5, kind: 'barn', title: 'Kandang Ternak' },
+    {
+      tx: 13,
+      ty: 2,
+      kind: forestUnlocked ? 'sign' : 'forest_gate',
+      title: 'Arah Hutan Rahasia & Onsen',
+      text: '🌲 Ke Utara: Hutan Rahasia & Kolam Air Panas (Onsen)!\nKumpulkan Kayu Keras, Jamur Langka, & berendam berdua untuk memulihkan energi & HP!',
+    },
     {
       tx: 30,
       ty: 9,
       kind: 'sign',
       title: 'Penunjuk Jalan',
-      text: '➡️ Ke Timur: Alun-Alun Desa, Toko Benih, Bengkel Kang Joko & Gua Tambang\n⬇️ Ke Selatan: Pantai Selatan & Memancing Laut',
+      text: '➡️ Ke Timur: Alun-Alun Desa, Balai Desa (Bundel), Bengkel & Gua Tambang\n⬆️ Ke Utara: Hutan Rahasia & Onsen\n⬇️ Ke Selatan: Pantai Selatan',
     },
     {
       tx: 13,
       ty: 21,
       kind: 'sign',
       title: 'Jalan ke Pantai Selatan',
-      text: '🏖️ Ke Selatan: Pantai Selatan!\nPancing ikan laut di dermaga, kumpulkan Kerang Mutiara, & hangatkan diri di Api Unggun berdua.',
+      text: '🏖️ Ke Selatan: Pantai Selatan!\nPancing ikan laut di dermaga, kumpulkan Kerang Mutiara, & gelar Piknik Romantis berdua.',
     },
   ];
+  if (!forestUnlocked) {
+    for (const bx of [14, 15, 16]) {
+      interactables.push({ tx: bx, ty: 1, kind: 'forest_gate', title: 'Jembatan Hutan Rahasia (Terkunci)' });
+    }
+  }
+  if (!greenhouseUnlocked) {
+    interactables.push(
+      { tx: 28, ty: 5, kind: 'greenhouse_locked', title: 'Rumah Kaca (Terkunci)' },
+      { tx: 29, ty: 5, kind: 'greenhouse_locked', title: 'Rumah Kaca (Terkunci)' }
+    );
+  }
 
   return {
     id: 'farm',
@@ -521,12 +606,15 @@ function buildVillageMap(): MapDefinition {
   for (let y = 14; y <= 17; y++) setDirt(13, y);
   for (let x = 13; x <= 19; x++) setDirt(x, 17);
   for (let x = 5; x <= 8; x++) setDirt(x, 14);
-  for (let x = 15; x <= 19; x++) setDirt(x, 7);
+  for (let x = 15; x <= 23; x++) setDirt(x, 7);
+  for (let x = 20; x <= 23; x++) setDirt(x, 6);
 
   // Toko Benih Pak Budi (9..11, 3..5)
   stampRect(stamps, solid, 'house', 9, 3, [[16, 17, 18], [49, 50, 51], [82, 83, 84]], 'decor', 0);
   // Rumah Bu Siti (16..19, 3..5)
   stampRect(stamps, solid, 'house', 16, 3, [[12, 13, 14, 15], [45, 46, 47, 48], [78, 79, 80, 81]], 'decor', 0);
+  // Balai Desa / Community Center (21..23, 3..5)
+  stampRect(stamps, solid, 'house', 21, 3, [[0, 1, 2], [33, 34, 35], [66, 67, 68]], 'decor', 0);
   // Bengkel & Balai Kayu Kang Joko (15..17, 14..16)
   stampRect(stamps, solid, 'house', 15, 14, [[26, 27, 28], [59, 60, 61], [92, 93, 94]], 'decor', 0);
 
@@ -553,7 +641,7 @@ function buildVillageMap(): MapDefinition {
   stampRect(stamps, solid, 'nature', 4, 4, tree2x2('sakura'), 'decor', 0);
   stampRect(stamps, solid, 'nature', 21, 9, tree2x2('sakura'), 'decor', 0);
   for (const [fx, fy, fr] of [
-    [5, 13, 267], [6, 13, 270], [5, 15, 264], [7, 15, 267], [19, 12, 264], [20, 7, 270],
+    [5, 13, 267], [6, 13, 270], [5, 15, 264], [7, 15, 267], [19, 12, 264], [20, 8, 270],
   ] as [number, number, number][]) {
     stamps.push({ sheet: 'nature', tx: fx, ty: fy, frame: fr, layer: 'decor' });
   }
@@ -570,6 +658,9 @@ function buildVillageMap(): MapDefinition {
     { tx: 10, ty: 5, kind: 'shop', title: 'Toko Benih Pak Budi' },
     { tx: 12, ty: 10, kind: 'well', title: 'Sumur Desa' },
     { tx: 7, ty: 7, kind: 'board', title: 'Papan Pesanan & Kalender' },
+    { tx: 21, ty: 5, kind: 'community_hall', title: 'Balai Desa (Bundel)' },
+    { tx: 22, ty: 5, kind: 'community_hall', title: 'Balai Desa (Bundel)' },
+    { tx: 23, ty: 5, kind: 'community_hall', title: 'Balai Desa (Bundel)' },
     { tx: 15, ty: 16, kind: 'blacksmith', title: 'Bengkel Kang Joko' },
     { tx: 16, ty: 16, kind: 'blacksmith', title: 'Bengkel Kang Joko' },
     { tx: 17, ty: 16, kind: 'blacksmith', title: 'Bengkel Kang Joko' },
@@ -581,7 +672,7 @@ function buildVillageMap(): MapDefinition {
       ty: 2,
       kind: 'sign',
       title: 'Arah Gua Tambang',
-      text: '⛏️ Ke Utara: Gua Tambang Our Village (5 Lantai)\nBawa Beliung untuk menambang Tembaga, Besi, Emas, & Permata!',
+      text: '⛏️ Ke Utara: Gua Tambang Our Village (10 Lantai!)\nBawa Beliung & Pedang — kalahkan Slime/Monster, temukan Tangga Turun, & buka Peti Harta di Lantai 5 & 10!',
     },
   ];
 
@@ -783,6 +874,10 @@ function buildBeachMap(): MapDefinition {
     { tx: 9, ty: 7, kind: 'campfire', title: 'Api Unggun Pantai' },
     { tx: 8, ty: 8, kind: 'campfire', title: 'Api Unggun Pantai' },
     { tx: 9, ty: 8, kind: 'campfire', title: 'Api Unggun Pantai' },
+    { tx: 5, ty: 7, kind: 'picnic', title: 'Selimut Piknik Pantai' },
+    { tx: 6, ty: 7, kind: 'picnic', title: 'Selimut Piknik Pantai' },
+    { tx: 5, ty: 8, kind: 'picnic', title: 'Selimut Piknik Pantai' },
+    { tx: 6, ty: 8, kind: 'picnic', title: 'Selimut Piknik Pantai' },
   ];
 
   return {
@@ -801,19 +896,286 @@ function buildBeachMap(): MapDefinition {
   };
 }
 
+function buildForestMap(): MapDefinition {
+  const W = 26;
+  const H = 20;
+  const stamps: TileStamp[] = [];
+  const solid = makeGrid(W, H, false);
+  const water = makeGrid(W, H, false);
+  const tillable = makeGrid(W, H, false);
+  const onsen = makeGrid(W, H, false);
+
+  let seed = 314;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // Deep forest moss & grass floor
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const r = rnd();
+      const f = r < 0.65 ? 264 : r < 0.82 ? 265 : r < 0.92 ? 266 : 268;
+      stamps.push({ sheet: 'floor', tx: x, ty: y, frame: f, layer: 'ground' });
+    }
+  }
+
+  // Solid lush perimeter (south opening x=12..14 back to Farm)
+  for (let x = 0; x < W; x++) {
+    solid[0][x] = true;
+    solid[1][x] = true;
+    if (x < 12 || x > 14) {
+      solid[H - 1][x] = true;
+      solid[H - 2][x] = true;
+    }
+  }
+  for (let y = 0; y < H; y++) {
+    solid[y][0] = true;
+    solid[y][1] = true;
+    solid[y][W - 1] = true;
+    solid[y][W - 2] = true;
+  }
+
+  const tree2x2 = (kind: 'pine' | 'sakura' | 'green') =>
+    kind === 'pine' ? [[2, 3], [26, 27]] : kind === 'sakura' ? [[14, 15], [38, 39]] : [[0, 1], [24, 25]];
+
+  for (let x = 0; x < W; x += 2) {
+    stampRect(stamps, solid, 'nature', x, 0, tree2x2(x % 6 === 0 ? 'sakura' : 'pine'), 'decor', 0);
+    if (x < 12 || x > 14) {
+      stampRect(stamps, solid, 'nature', x, H - 2, tree2x2(x % 4 === 0 ? 'pine' : 'green'), 'decor', 0);
+    }
+  }
+  for (let y = 2; y < H - 2; y += 2) {
+    stampRect(stamps, solid, 'nature', 0, y, tree2x2('pine'), 'decor', 0);
+    stampRect(stamps, solid, 'nature', W - 2, y, tree2x2(y % 4 === 0 ? 'sakura' : 'pine'), 'decor', 0);
+  }
+
+  // Forest dirt trail: south entry up to central clearing, west to Picnic & Stumps, east to Onsen!
+  const setDirt = (x: number, y: number) => {
+    stamps.push({ sheet: 'floor', tx: x, ty: y, frame: 177, layer: 'ground' });
+  };
+  for (let y = 6; y < H; y++) {
+    setDirt(12, y);
+    setDirt(13, y);
+    setDirt(14, y);
+  }
+  for (let x = 6; x <= 16; x++) {
+    setDirt(x, 12);
+    setDirt(x, 13);
+  }
+  for (let x = 12; x <= 16; x++) {
+    setDirt(x, 7);
+    setDirt(x, 8);
+  }
+
+  // ♨️ Steaming Hot Spring (Kolam Air Panas / Onsen) at x=16..22, y=4..9
+  // Outer rocky wooden rim on top/bottom/east, open walkable shallow warm pool at x=17..21, y=5..8!
+  for (let y = 4; y <= 9; y++) {
+    for (let x = 16; x <= 22; x++) {
+      const isEdge = y === 4 || y === 9 || x === 16 || x === 22;
+      const isEntry = x === 16 && (y === 6 || y === 7);
+      if (isEntry) {
+        stamps.push({ sheet: 'interior_floor', tx: x, ty: y, frame: 137, layer: 'ground' });
+        solid[y][x] = false;
+      } else if (isEdge) {
+        let f = 197;
+        if (y === 4 && x === 16) f = 168;
+        else if (y === 4 && x === 22) f = 170;
+        else if (y === 9 && x === 16) f = 224;
+        else if (y === 9 && x === 22) f = 226;
+        else if (y === 4) f = 169;
+        else if (y === 9) f = 225;
+        else if (x === 16) f = 196;
+        else if (x === 22) f = 198;
+        stamps.push({ sheet: 'water', tx: x, ty: y, frame: f, layer: 'ground', solid: true });
+        solid[y][x] = true;
+      } else {
+        // Walkable steaming warm Onsen water!
+        stamps.push({ sheet: 'water', tx: x, ty: y, frame: 197, layer: 'ground' });
+        solid[y][x] = false;
+        onsen[y][x] = true;
+      }
+    }
+  }
+  // Onsen lanterns flanking entrance
+  stamps.push({ sheet: 'camp', tx: 15, ty: 5, frame: 144, layer: 'decor', solid: true });
+  solid[5][15] = true;
+  stamps.push({ sheet: 'camp', tx: 15, ty: 8, frame: 144, layer: 'decor', solid: true });
+  solid[8][15] = true;
+
+  // Romantic Forest Picnic Blanket at (5..6, 13..14)
+  stamps.push({ sheet: 'camp', tx: 5, ty: 13, frame: 123, layer: 'decor' });
+  stamps.push({ sheet: 'camp', tx: 6, ty: 13, frame: 124, layer: 'decor' });
+  stamps.push({ sheet: 'camp', tx: 5, ty: 14, frame: 146, layer: 'decor' });
+  stamps.push({ sheet: 'camp', tx: 6, ty: 14, frame: 147, layer: 'decor' });
+
+  // Scenic Sakura & Pine trees inside forest (leaving clearings for stumps & forage)
+  stampRect(stamps, solid, 'nature', 3, 2, tree2x2('sakura'), 'decor', 0);
+  stampRect(stamps, solid, 'nature', 9, 2, tree2x2('pine'), 'decor', 0);
+  stampRect(stamps, solid, 'nature', 3, 15, tree2x2('sakura'), 'decor', 0);
+  stampRect(stamps, solid, 'nature', 21, 14, tree2x2('sakura'), 'decor', 0);
+
+  // Wildflowers
+  for (const [fx, fy, fr] of [
+    [7, 11, 267], [8, 14, 270], [11, 6, 264], [15, 11, 267], [18, 11, 270],
+  ] as [number, number, number][]) {
+    stamps.push({ sheet: 'nature', tx: fx, ty: fy, frame: fr, layer: 'decor' });
+  }
+
+  // Onsen welcome sign at (15, 9)
+  stamps.push({ sheet: 'element', tx: 15, ty: 9, frame: 32, layer: 'decor', solid: true });
+  solid[9][15] = true;
+
+  const portals: Portal[] = [
+    { tx: 12, ty: H - 1, toMap: 'farm', toTx: 14, toTy: 2, toDir: 'down' },
+    { tx: 13, ty: H - 1, toMap: 'farm', toTx: 15, toTy: 2, toDir: 'down' },
+    { tx: 14, ty: H - 1, toMap: 'farm', toTx: 16, toTy: 2, toDir: 'down' },
+  ];
+
+  const interactables: InteractablePoint[] = [
+    {
+      tx: 15,
+      ty: 9,
+      kind: 'onsen',
+      title: '♨️ Kolam Air Panas (Onsen)',
+      text: 'Masuk ke kolam air panas untuk berendam! Energi ⚡ & HP ❤️ pulih otomatis — makin hangat kalau berendam berdua pasangan 💕',
+    },
+    { tx: 5, ty: 13, kind: 'picnic', title: 'Selimut Piknik Hutan' },
+    { tx: 6, ty: 13, kind: 'picnic', title: 'Selimut Piknik Hutan' },
+    { tx: 5, ty: 14, kind: 'picnic', title: 'Selimut Piknik Hutan' },
+    { tx: 6, ty: 14, kind: 'picnic', title: 'Selimut Piknik Hutan' },
+  ];
+
+  return {
+    id: 'forest',
+    title: 'Hutan Rahasia & Onsen',
+    width: W,
+    height: H,
+    stamps,
+    solid,
+    water,
+    tillable,
+    onsen,
+    portals,
+    interactables,
+    npcs: [],
+    spawn: { tx: 13, ty: 17 },
+  };
+}
+
+function buildGreenhouseMap(): MapDefinition {
+  const W = 14;
+  const H = 12;
+  const stamps: TileStamp[] = [];
+  const solid = makeGrid(W, H, false);
+  const water = makeGrid(W, H, false);
+  const tillable = makeGrid(W, H, false);
+
+  // Warm sunlit wood floor around perimeter + rich fertile soil bed at (4..9, 4..7) = 24 all-season plots!
+  for (let y = 1; y < H - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const inBed = x >= 4 && x <= 9 && y >= 4 && y <= 7;
+      if (inBed) {
+        stamps.push({ sheet: 'floor', tx: x, ty: y, frame: 264, layer: 'ground' });
+        tillable[y][x] = true;
+      } else {
+        stamps.push({ sheet: 'interior_floor', tx: x, ty: y, frame: (x + y) % 2 === 0 ? 137 : 159, layer: 'ground' });
+      }
+    }
+  }
+
+  // Walls
+  for (let x = 0; x < W; x++) {
+    solid[0][x] = true;
+    solid[H - 1][x] = true;
+    stamps.push({ sheet: 'interior_wall', tx: x, ty: 0, frame: x === 0 ? 5 : x === W - 1 ? 9 : 6, layer: 'ground', solid: true });
+    stamps.push({ sheet: 'interior_wall', tx: x, ty: H - 1, frame: x === 0 ? 45 : x === W - 1 ? 49 : 46, layer: 'ground', solid: true });
+  }
+  for (let y = 1; y < H - 1; y++) {
+    solid[y][0] = true;
+    solid[y][W - 1] = true;
+    stamps.push({ sheet: 'interior_wall', tx: 0, ty: y, frame: 15, layer: 'ground', solid: true });
+    stamps.push({ sheet: 'interior_wall', tx: W - 1, ty: y, frame: 19, layer: 'ground', solid: true });
+  }
+
+  // Exit doormat at (7, H - 1)
+  solid[H - 1][7] = false;
+  stamps.push({ sheet: 'interior_floor', tx: 7, ty: H - 1, frame: 137, layer: 'ground' });
+  stamps.push({ sheet: 'element', tx: 7, ty: H - 2, frame: 150, layer: 'decor' });
+
+  // Water basin for refilling watering can at (2, 2..3)
+  stampRect(stamps, solid, 'element', 2, 2, [[23], [39]], 'decor', 0);
+  water[2][2] = true;
+  water[3][2] = true;
+
+  // Decorative plants inside greenhouse
+  stampRect(stamps, solid, 'element', 11, 2, [[112], [128]], 'decor', 1);
+  stampRect(stamps, solid, 'element', 11, 7, [[112], [128]], 'decor', 1);
+  stampRect(stamps, solid, 'element', 2, 7, [[112], [128]], 'decor', 1);
+
+  // Greenhouse info sign at (6, 2)
+  stamps.push({ sheet: 'element', tx: 6, ty: 2, frame: 32, layer: 'decor', solid: true });
+  solid[2][6] = true;
+
+  const portals: Portal[] = [
+    { tx: 7, ty: H - 1, toMap: 'farm', toTx: 28, toTy: 6, toDir: 'down' },
+  ];
+
+  const interactables: InteractablePoint[] = [
+    { tx: 2, ty: 3, kind: 'well', title: 'Bak Air Rumah Kaca' },
+    {
+      tx: 6,
+      ty: 2,
+      kind: 'sign',
+      title: 'Rumah Kaca Segala Musim',
+      text: '🌿 Selamat datang di Rumah Kaca Kita!\nTanam benih dari MUSIM APA SAJA (termasuk Stroberi, Semangka, & Labu saat Musim Dingin!) — tanaman di sini tidak akan pernah layu!',
+    },
+  ];
+
+  return {
+    id: 'greenhouse',
+    title: 'Rumah Kaca Kita',
+    width: W,
+    height: H,
+    stamps,
+    solid,
+    water,
+    tillable,
+    portals,
+    interactables,
+    npcs: [],
+    spawn: { tx: 7, ty: H - 2 },
+  };
+}
+
 export const HOUSE_LV2_MAP: MapDefinition = buildHouseMap(2);
+const FARM_VARIANTS: Record<string, MapDefinition> = {
+  '00': buildFarmMap(false, false),
+  '10': buildFarmMap(true, false),
+  '01': buildFarmMap(false, true),
+  '11': buildFarmMap(true, true),
+};
 
 export const MAPS: Record<MapId, MapDefinition> = {
-  farm: buildFarmMap(),
+  farm: FARM_VARIANTS['00'],
   house: buildHouseMap(1),
   village: buildVillageMap(),
   mine: buildMineMap(),
   beach: buildBeachMap(),
+  forest: buildForestMap(),
+  greenhouse: buildGreenhouseMap(),
 };
 
-export function getMapDef(mapId: MapId, world?: Pick<WorldState, 'houseLevel'> | null): MapDefinition {
+export function getMapDef(
+  mapId: MapId,
+  world?: Pick<WorldState, 'houseLevel' | 'forestUnlocked' | 'greenhouseUnlocked'> | null
+): MapDefinition {
   if (mapId === 'house' && world?.houseLevel === 2) {
     return HOUSE_LV2_MAP;
+  }
+  if (mapId === 'farm' && world) {
+    const key = `${world.forestUnlocked ? '1' : '0'}${world.greenhouseUnlocked ? '1' : '0'}`;
+    return FARM_VARIANTS[key] || FARM_VARIANTS['00'];
   }
   return MAPS[mapId];
 }
@@ -825,3 +1187,4 @@ export function tileKey(tx: number, ty: number): string {
 export function isInBounds(map: MapDefinition, tx: number, ty: number): boolean {
   return tx >= 0 && ty >= 0 && tx < map.width && ty < map.height;
 }
+

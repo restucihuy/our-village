@@ -4,6 +4,8 @@ import { CoopNet } from './net';
 import type {
   ActionResult,
   AnimalKind,
+  BundleRoomId,
+  ChatMessage,
   DialoguePayload,
   Direction,
   EmoteId,
@@ -17,27 +19,36 @@ import type {
 } from './types';
 import {
   acceptQuest,
+  attackMineMonsters,
   buyAnimal,
   buyFromShop,
   catchFish,
   celebrateWedding,
   changeMineFloor,
   changePet,
+  changePlayerAvatar,
   chestDeposit,
   chestWithdraw,
   clearDaySummary,
   completeFestival,
   completeQuest,
+  contributeBundle,
   cookRecipe,
   craftRecipe,
+  craftSword,
   createInitialWorld,
+  damagePlayerInMine,
+  descendMineFloor,
+  doRomanticPicnic,
   eatSlot,
   ensurePlayerInWorld,
   giftItemToNpc,
   giftItemToPartner,
+  healInOnsen,
   interactAt,
   loadWorldFromStorage,
   migrateWorldState,
+  openMineChest,
   petAnimal,
   petCat,
   processArtisan,
@@ -48,9 +59,11 @@ import {
   talkToNpc,
   tickWorldClock,
   toggleSleep,
+  unlockForestManual,
   upgradeHouse,
   upgradeTool,
   useActiveItemAt,
+  useBombInMine,
 } from './worldLogic';
 
 export interface ModalOpenOptions {
@@ -64,9 +77,10 @@ export interface UIHooks {
   onToast: (text: string) => void;
   onDialogue: (payload: DialoguePayload) => void;
   onOpenModal: (modal: ModalType | null, opts?: ModalOpenOptions) => void;
-  onStartFishing: (data: { fishId: string; tx: number; ty: number }) => void;
+  onStartFishing: (data: { fishId: string; tx: number; ty: number; usedBait?: boolean }) => void;
   onNetStatus: (status: string, connected: boolean, roomCode: string) => void;
   onEmote: (playerId: string, emote: EmoteId) => void;
+  onChat?: (msg: ChatMessage) => void;
   onEffect: (effect: NonNullable<ActionResult['effect']>) => void;
   onSwing: (playerId: string, itemId: string, dir: Direction, tx: number, ty: number) => void;
 }
@@ -78,6 +92,7 @@ export class GameController {
   public net: CoopNet;
   public hooks: UIHooks;
   public active = false;
+  public chatMessages: ChatMessage[] = [];
 
   private lastMoveSend = 0;
   private lastClockSync = 0;
@@ -371,6 +386,30 @@ export class GameController {
     }
   }
 
+  public sendChat(rawText: string) {
+    const text = rawText.trim().slice(0, 80);
+    if (!text || !this.world) return;
+    audio.playSfx('ui_ok', 0.55);
+    this.pushChatMessage(this.localPlayerId, text);
+    if (this.net.connected) {
+      this.net.send({ type: 'chat', playerId: this.localPlayerId, text });
+    }
+  }
+
+  private pushChatMessage(playerId: string, text: string) {
+    const senderName = this.world?.players[playerId]?.name || 'Petani';
+    const msg: ChatMessage = {
+      id: `chat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      senderId: playerId,
+      senderName,
+      text,
+      ts: Date.now(),
+    };
+    this.chatMessages.push(msg);
+    if (this.chatMessages.length > 24) this.chatMessages.shift();
+    this.hooks.onChat?.(msg);
+  }
+
   public requestUseTile(map: MapId, tx: number, ty: number) {
     const p = this.getLocalPlayer();
     if (!p || !this.world) return;
@@ -565,17 +604,17 @@ export class GameController {
     }
   }
 
-  public requestCatchFish(fishId: string) {
+  public requestCatchFish(fishId: string, usedBait = false) {
     if (!this.world) return;
     if (this.isHostAuthority()) {
-      const res = catchFish(this.world, this.localPlayerId, fishId);
+      const res = catchFish(this.world, this.localPlayerId, fishId, usedBait);
       this.applyActionFeedback(this.localPlayerId, res);
       if (res.worldChanged) {
         this.broadcastSnapshot();
         this.notifyWorld();
       }
     } else {
-      this.net.send({ type: 'catch_fish', playerId: this.localPlayerId, fishId });
+      this.net.send({ type: 'catch_fish', playerId: this.localPlayerId, fishId, usedBait });
     }
   }
 
@@ -710,7 +749,7 @@ export class GameController {
   public requestChangeMineFloor(floor: number) {
     if (!this.world) return;
     if (this.isHostAuthority()) {
-      const res = changeMineFloor(this.world, floor);
+      const res = changeMineFloor(this.world, floor, Math.random, true);
       this.applyActionFeedback(this.localPlayerId, res);
       if (res.worldChanged) {
         this.broadcastSnapshot();
@@ -718,6 +757,164 @@ export class GameController {
       }
     } else {
       this.net.send({ type: 'change_mine_floor', playerId: this.localPlayerId, floor });
+    }
+  }
+
+  public requestDescendMine() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = descendMineFloor(this.world, this.localPlayerId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'descend_mine', playerId: this.localPlayerId });
+    }
+  }
+
+  public requestOpenMineChest() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = openMineChest(this.world, this.localPlayerId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.net.send({ type: 'toast', text: res.message });
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'open_mine_chest', playerId: this.localPlayerId });
+    }
+  }
+
+  public requestAttackMonster(tx: number, ty: number, weaponId: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = attackMineMonsters(this.world, this.localPlayerId, tx, ty, weaponId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'attack_monster', playerId: this.localPlayerId, tx, ty, weaponId });
+    }
+  }
+
+  public requestPlayerHit(damage: number) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = damagePlayerInMine(this.world, this.localPlayerId, damage);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'player_hit', playerId: this.localPlayerId, damage });
+    }
+  }
+
+  public requestUseBomb(tx: number, ty: number) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = useBombInMine(this.world, this.localPlayerId, tx, ty);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'use_bomb', playerId: this.localPlayerId, tx, ty });
+    }
+  }
+
+  public requestCraftSword(swordId: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = craftSword(this.world, this.localPlayerId, swordId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'craft_sword', playerId: this.localPlayerId, swordId });
+    }
+  }
+
+  public requestContributeBundle(bundleId: BundleRoomId, slotId: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = contributeBundle(this.world, this.localPlayerId, bundleId, slotId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.net.send({ type: 'toast', text: res.message });
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'contribute_bundle', playerId: this.localPlayerId, bundleId, slotId });
+    }
+  }
+
+  public requestUnlockForestManual() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = unlockForestManual(this.world, this.localPlayerId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.net.send({ type: 'toast', text: res.message });
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'unlock_forest_manual', playerId: this.localPlayerId });
+    }
+  }
+
+  public requestOnsenHeal() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = healInOnsen(this.world, this.localPlayerId);
+      if (res.ok && res.worldChanged) {
+        this.applyActionFeedback(this.localPlayerId, res);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'onsen_heal', playerId: this.localPlayerId });
+    }
+  }
+
+  public requestDoPicnic() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = doRomanticPicnic(this.world, this.localPlayerId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.net.send({ type: 'toast', text: res.message });
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'do_picnic', playerId: this.localPlayerId });
+    }
+  }
+
+  public requestChangeAvatar(avatar: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = changePlayerAvatar(this.world, this.localPlayerId, avatar);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'change_avatar', playerId: this.localPlayerId, avatar });
     }
   }
 
@@ -834,6 +1031,12 @@ export class GameController {
     if (msg.type === 'emote') {
       audio.playSfx('emote');
       this.hooks.onEmote(msg.playerId, msg.emote);
+      return;
+    }
+
+    if (msg.type === 'chat') {
+      audio.playSfx('ui_ok', 0.5);
+      this.pushChatMessage(msg.playerId, msg.text);
       return;
     }
 
@@ -1059,7 +1262,7 @@ export class GameController {
     }
 
     if (msg.type === 'catch_fish') {
-      const res = catchFish(this.world, msg.playerId, msg.fishId);
+      const res = catchFish(this.world, msg.playerId, msg.fishId, Boolean(msg.usedBait));
       this.applyActionFeedback(msg.playerId, res);
       if (res.worldChanged) {
         this.broadcastSnapshot();
@@ -1161,7 +1364,121 @@ export class GameController {
     }
 
     if (msg.type === 'change_mine_floor') {
-      const res = changeMineFloor(this.world, msg.floor);
+      const res = changeMineFloor(this.world, msg.floor, Math.random, true);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'descend_mine') {
+      const res = descendMineFloor(this.world, msg.playerId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'open_mine_chest') {
+      const res = openMineChest(this.world, msg.playerId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'attack_monster') {
+      const res = attackMineMonsters(this.world, msg.playerId, msg.tx, msg.ty, msg.weaponId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'player_hit') {
+      const res = damagePlayerInMine(this.world, msg.playerId, msg.damage);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'use_bomb') {
+      const res = useBombInMine(this.world, msg.playerId, msg.tx, msg.ty);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'craft_sword') {
+      const res = craftSword(this.world, msg.playerId, msg.swordId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'contribute_bundle') {
+      const res = contributeBundle(this.world, msg.playerId, msg.bundleId, msg.slotId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'unlock_forest_manual') {
+      const res = unlockForestManual(this.world, msg.playerId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'onsen_heal') {
+      const res = healInOnsen(this.world, msg.playerId);
+      if (res.ok && res.worldChanged) {
+        this.applyActionFeedback(msg.playerId, res);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'do_picnic') {
+      const res = doRomanticPicnic(this.world, msg.playerId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'change_avatar') {
+      const res = changePlayerAvatar(this.world, msg.playerId, msg.avatar);
       this.applyActionFeedback(msg.playerId, res);
       if (res.worldChanged) {
         this.broadcastSnapshot();

@@ -25,6 +25,10 @@ const controller = new GameController({
   onStartFishing: (data) => uiInstance?.startFishing(data),
   onNetStatus: (status, connected, roomCode) => uiInstance?.setNetStatus(status, connected, roomCode),
   onEmote: (playerId, emote) => sceneInstance?.showEmote(playerId, emote),
+  onChat: (msg) => {
+    sceneInstance?.showChatBubble(msg.senderId, msg.text);
+    uiInstance?.onChatMessage(msg);
+  },
   onEffect: (effect) => sceneInstance?.spawnEffect(effect),
   onSwing: (playerId, itemId, dir, tx, ty) => sceneInstance?.playToolSwing(playerId, itemId, dir, tx, ty),
 });

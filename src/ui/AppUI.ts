@@ -6,25 +6,36 @@ import {
   ARTISAN_RECIPES,
   AVATARS,
   CALENDAR_EVENTS,
+  COMMUNITY_BUNDLES,
   COOKING_RECIPES,
   CRAFTING_RECIPES,
   FISH_BY_ID,
   FURNITURE_SHOP_ITEMS,
   ITEM_BY_ID,
   PET_CATALOG,
+  QUICK_CHAT_PRESETS,
+  SKILL_BY_ID,
+  SKILL_DEFS,
+  SWORD_FORGE_CATALOG,
   TOOL_TIER_NAMES,
   TOOL_UPGRADE_COSTS,
   VILLAGERS,
   VILLAGER_BY_ID,
   getSeasonalShopItems,
+  isAvatarUnlocked,
 } from '../game/catalog';
 import { GameController, type ModalOpenOptions, getMapTitle } from '../game/GameController';
+import { TILE_SIZE, getMapDef } from '../game/maps';
 import type { VillageScene } from '../game/PhaserScene';
 import type {
   AnimalKind,
+  BundleRoomId,
+  ChatMessage,
   DialoguePayload,
   Direction,
   EmoteId,
+  ItemQuality,
+  MapId,
   ModalType,
   PetKind,
   RecipeDef,
@@ -33,12 +44,15 @@ import type {
   WorldState,
 } from '../game/types';
 import {
+  FOREST_MANUAL_UNLOCK_COST,
   HOUSE_UPGRADE_COST,
   MAX_ANIMALS,
+  MAX_MINE_FLOOR,
   WEDDING_RING_PRICE,
   canCompleteQuest,
   canMakeRecipe,
   countItem,
+  countItemWithMinQuality,
   deserializeWorld,
   formatClock,
   getArtisanKindForRecipe,
@@ -46,18 +60,23 @@ import {
   getCalendarDay,
   getCalendarEvent,
   getFestivalInfo,
+  getItemSellPrice,
   getNpcHearts,
+  getQualityLabel,
   getShopBuyPrice,
+  getSkillLevel,
   getVillagerScheduleTarget,
   getWeatherLabel,
+  getXpForNextLevel,
+  hasRecipeSkill,
   loadWorldFromStorage,
   serializeWorld,
 } from '../game/worldLogic';
 
 type ActiveModal = null | ModalType | 'inventory' | 'menu' | 'craft';
-type BoardTab = 'quests' | 'villagers' | 'calendar';
+type BoardTab = 'quests' | 'villagers' | 'skills' | 'calendar';
 type BlacksmithTab = 'tools' | 'house' | 'smelt';
-type CoupleTab = 'letters' | 'memories' | 'romance';
+type CoupleTab = 'letters' | 'memories' | 'romance' | 'style';
 type ArtisanKind = 'furnace' | 'mayo' | 'cheese' | 'jam';
 
 interface FestivalSession {
@@ -71,6 +90,7 @@ interface FestivalSession {
 
 interface FishingSession {
   fishId: string;
+  usedBait: boolean;
   phase: 'waiting' | 'reeling';
   waitTimer: number | null;
   rafId: number | null;
@@ -87,6 +107,28 @@ interface FishingSession {
 
 function renderHearts(hearts: number): string {
   return '❤️'.repeat(hearts) + '🤍'.repeat(Math.max(0, 5 - hearts));
+}
+
+function qualityStarHtml(quality?: ItemQuality): string {
+  if (quality === 2) return `<span class="qual-star q2" title="Kualitas Emas (1.5×)">🌟</span>`;
+  if (quality === 1) return `<span class="qual-star q1" title="Kualitas Perak (1.25×)">⭐</span>`;
+  return '';
+}
+
+function parseShippingKey(rawKey: string): { itemId: string; quality: ItemQuality } {
+  const m = rawKey.match(/^(.+)@q([12])$/);
+  if (m) return { itemId: m[1], quality: Number(m[2]) as ItemQuality };
+  return { itemId: rawKey, quality: 0 };
+}
+
+function mapDisplayName(mapId?: MapId): string {
+  if (mapId === 'beach') return 'Pantai Selatan';
+  if (mapId === 'forest') return 'Hutan Rahasia';
+  if (mapId === 'greenhouse') return 'Rumah Kaca';
+  if (mapId === 'mine') return 'Gua Tambang';
+  if (mapId === 'house') return 'Rumah Kita';
+  if (mapId === 'farm') return 'Kebun Kita';
+  return 'Alun-Alun Desa';
 }
 
 function seasonEmoji(season: SeasonId): string {
@@ -121,6 +163,7 @@ export class AppUI {
   private boardTab: BoardTab = 'quests';
   private blacksmithTab: BlacksmithTab = 'tools';
   private coupleTab: CoupleTab = 'letters';
+  private bundleTab: BundleRoomId = 'farm_bundle';
   private selectedPetDraft: PetKind | null = null;
   private selectedCalDay: number | null = null;
   private shopTab: 'buy' | 'sell' = 'buy';
@@ -136,12 +179,19 @@ export class AppUI {
 
   private mobileMenuOpen = false;
   private mobileEmotesOpen = false;
+  private chatOpen = false;
+  private chatUnread = 0;
+  private minimapOpen = false;
+  private minimapTimer: number | null = null;
+  private touchControlMode: 'joystick' | 'dpad' = 'joystick';
   private itemTagVisible = false;
   private itemTagTimer: number | null = null;
 
   private toastEl!: HTMLDivElement;
   private toastTimer: number | null = null;
   private hudLayer!: HTMLDivElement;
+  private chatLayer!: HTMLDivElement;
+  private minimapLayer!: HTMLDivElement;
   private modalLayer!: HTMLDivElement;
   private fishingLayer!: HTMLDivElement;
   private lobbyLayer!: HTMLDivElement;
@@ -154,7 +204,13 @@ export class AppUI {
 
     try {
       this.playerName = localStorage.getItem('our_village_name') || '';
-      this.selectedAvatar = localStorage.getItem('our_village_avatar') || 'Boy';
+      const savedAv = localStorage.getItem('our_village_avatar') || 'Boy';
+      const starterAv = AVATARS.find((a) => a.id === savedAv && !a.unlockId);
+      this.selectedAvatar = starterAv ? starterAv.id : 'Boy';
+      const savedTouch = localStorage.getItem('our_village_touch_mode');
+      if (savedTouch === 'dpad' || savedTouch === 'joystick') {
+        this.touchControlMode = savedTouch;
+      }
     } catch {
       // ignore
     }
@@ -172,7 +228,12 @@ export class AppUI {
 
     this.root.innerHTML = `
       <div id="ov-hud"></div>
-      <div id="ov-touch" class="touch-controls">
+      <div id="ov-minimap"></div>
+      <div id="ov-chat"></div>
+      <div id="ov-touch" class="touch-controls mode-${this.touchControlMode}">
+        <div class="joystick-zone" id="ov-joystick" aria-label="Joystick">
+          <div class="joystick-knob" id="ov-joystick-knob"></div>
+        </div>
         <div class="dpad">
           <div></div><button class="touch-btn" data-dir="up">▲</button><div></div>
           <button class="touch-btn" data-dir="left">◀</button><div></div><button class="touch-btn" data-dir="right">▶</button>
@@ -192,6 +253,8 @@ export class AppUI {
     `;
 
     this.hudLayer = this.root.querySelector('#ov-hud') as HTMLDivElement;
+    this.minimapLayer = this.root.querySelector('#ov-minimap') as HTMLDivElement;
+    this.chatLayer = this.root.querySelector('#ov-chat') as HTMLDivElement;
     this.dialogueLayer = this.root.querySelector('#ov-dialogue') as HTMLDivElement;
     this.modalLayer = this.root.querySelector('#ov-modal') as HTMLDivElement;
     this.fishingLayer = this.root.querySelector('#ov-fishing') as HTMLDivElement;
@@ -231,10 +294,76 @@ export class AppUI {
     }
   }
 
+  private setTouchControlMode(mode: 'joystick' | 'dpad') {
+    this.touchControlMode = mode;
+    const touchRoot = this.root.querySelector('#ov-touch') as HTMLElement | null;
+    if (touchRoot) {
+      touchRoot.classList.toggle('mode-joystick', mode === 'joystick');
+      touchRoot.classList.toggle('mode-dpad', mode === 'dpad');
+    }
+    this.sceneGetter()?.setVirtualVector(0, 0);
+    try {
+      localStorage.setItem('our_village_touch_mode', mode);
+    } catch {
+      // ignore
+    }
+  }
+
   private bindTouchControls() {
     const touchRoot = this.root.querySelector('#ov-touch') as HTMLElement;
     touchRoot.style.display = 'none';
 
+    // Smooth analog virtual joystick
+    const joyZone = this.root.querySelector('#ov-joystick') as HTMLElement | null;
+    const joyKnob = this.root.querySelector('#ov-joystick-knob') as HTMLElement | null;
+    if (joyZone && joyKnob) {
+      let activePointerId: number | null = null;
+      const updateStick = (clientX: number, clientY: number) => {
+        const rect = joyZone.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const maxR = rect.width * 0.34;
+        const dx = clientX - cx;
+        const dy = clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        const clamped = Math.min(dist, maxR);
+        const nx = dist > 0.5 ? (dx / dist) * (clamped / maxR) : 0;
+        const ny = dist > 0.5 ? (dy / dist) * (clamped / maxR) : 0;
+        joyKnob.style.transform = `translate(${Math.round(nx * maxR)}px, ${Math.round(ny * maxR)}px)`;
+        this.sceneGetter()?.setVirtualVector(nx, ny);
+      };
+      const resetStick = () => {
+        activePointerId = null;
+        joyZone.classList.remove('active');
+        joyKnob.style.transform = 'translate(0px, 0px)';
+        this.sceneGetter()?.setVirtualVector(0, 0);
+      };
+      joyZone.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        audio.unlock();
+        activePointerId = e.pointerId;
+        joyZone.classList.add('active');
+        try {
+          joyZone.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        updateStick(e.clientX, e.clientY);
+      });
+      joyZone.addEventListener('pointermove', (e) => {
+        if (activePointerId !== e.pointerId) return;
+        e.preventDefault();
+        updateStick(e.clientX, e.clientY);
+      });
+      joyZone.addEventListener('pointerup', (e) => {
+        if (activePointerId === e.pointerId) resetStick();
+      });
+      joyZone.addEventListener('pointercancel', (e) => {
+        if (activePointerId === e.pointerId) resetStick();
+      });
+    }
+
+    // Classic D-pad buttons
     touchRoot.querySelectorAll<HTMLButtonElement>('[data-dir]').forEach((btn) => {
       const dir = btn.dataset.dir as Direction;
       btn.addEventListener('pointerdown', (e) => {
@@ -291,7 +420,14 @@ export class AppUI {
   private bindGlobalShortcuts() {
     window.addEventListener('keydown', (e) => {
       if (!this.controller.active) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        if (e.code === 'Escape' && this.chatOpen) {
+          this.chatOpen = false;
+          this.renderChatOverlay();
+          this.syncInputLock();
+        }
+        return;
+      }
 
       if (this.fishingSession) {
         if (e.code === 'Space' || e.code === 'ArrowRight' || e.code === 'KeyD') {
@@ -315,6 +451,12 @@ export class AppUI {
           this.openModal(null);
           return;
         }
+        if (this.chatOpen) {
+          this.chatOpen = false;
+          this.renderChatOverlay();
+          this.syncInputLock();
+          return;
+        }
       }
 
       if (this.activeModal || this.dialogue) return;
@@ -334,6 +476,11 @@ export class AppUI {
       } else if (e.code === 'KeyC') {
         this.boardTab = 'calendar';
         this.openModal('board');
+      } else if (e.code === 'KeyT') {
+        e.preventDefault();
+        this.toggleChat();
+      } else if (e.code === 'KeyN') {
+        this.toggleMinimap();
       } else if (e.code === 'KeyM') {
         audio.toggleMute();
         this.renderHud();
@@ -345,6 +492,213 @@ export class AppUI {
         this.fishingSession.holding = false;
       }
     });
+  }
+
+  public onChatMessage(msg: ChatMessage) {
+    if (!this.chatOpen && msg.senderId !== this.controller.localPlayerId) {
+      this.chatUnread = Math.min(9, this.chatUnread + 1);
+      if (this.controller.active) this.renderHud();
+    }
+    if (this.chatOpen) {
+      this.renderChatOverlay();
+    }
+  }
+
+  private toggleChat() {
+    this.chatOpen = !this.chatOpen;
+    if (this.chatOpen) {
+      this.chatUnread = 0;
+      this.mobileMenuOpen = false;
+      this.mobileEmotesOpen = false;
+    }
+    this.renderChatOverlay();
+    this.renderHud();
+  }
+
+  private renderChatOverlay() {
+    if (!this.chatOpen || !this.controller.active) {
+      this.chatLayer.innerHTML = '';
+      return;
+    }
+    const msgs = this.controller.chatMessages.slice(-12);
+    this.chatLayer.innerHTML = `
+      <div class="cozy-panel chat-panel pointer-auto">
+        <div class="chat-head">
+          <span>💬 Obrolan Desa</span>
+          <button id="ov-chat-close" class="cozy-btn sm" style="padding:1px 6px;font-size:11px;">✕</button>
+        </div>
+        <div class="chat-log" id="ov-chat-log">
+          ${
+            msgs.length === 0
+              ? `<div style="color:var(--ink-muted);text-align:center;padding:8px 0;">Kirim pesan cepat atau ketik obrolan ke pasanganmu 💕</div>`
+              : msgs
+                  .map(
+                    (m) => `
+                  <div class="chat-msg">
+                    <b>${this.escapeHtml(m.senderName)}:</b> ${this.escapeHtml(m.text)}
+                  </div>`
+                  )
+                  .join('')
+          }
+        </div>
+        <div class="chat-presets">
+          ${QUICK_CHAT_PRESETS.map(
+            (q) => `<button type="button" class="chat-chip" data-qchat="${this.escapeHtml(q)}">${this.escapeHtml(q)}</button>`
+          ).join('')}
+        </div>
+        <form class="chat-form" id="ov-chat-form">
+          <input id="ov-chat-in" class="cozy-input" maxlength="80" placeholder="Ketik pesan..." autocomplete="off" />
+          <button type="submit" class="cozy-btn sm primary">Kirim</button>
+        </form>
+      </div>
+    `;
+    const log = this.chatLayer.querySelector('#ov-chat-log');
+    if (log) log.scrollTop = log.scrollHeight;
+    this.chatLayer.querySelector('#ov-chat-close')?.addEventListener('click', () => {
+      this.chatOpen = false;
+      this.renderChatOverlay();
+      this.renderHud();
+    });
+    this.chatLayer.querySelectorAll<HTMLButtonElement>('[data-qchat]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.sendChat(b.dataset.qchat!);
+      });
+    });
+    this.chatLayer.querySelector('#ov-chat-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const inp = this.chatLayer.querySelector('#ov-chat-in') as HTMLInputElement | null;
+      if (inp && inp.value.trim()) {
+        this.controller.sendChat(inp.value);
+        inp.value = '';
+      }
+    });
+  }
+
+  private toggleMinimap() {
+    this.minimapOpen = !this.minimapOpen;
+    this.mobileMenuOpen = false;
+    this.renderMinimap();
+    this.renderHud();
+  }
+
+  private stopMinimapTimer() {
+    if (this.minimapTimer !== null) {
+      window.clearInterval(this.minimapTimer);
+      this.minimapTimer = null;
+    }
+  }
+
+  private renderMinimap() {
+    this.stopMinimapTimer();
+    if (!this.minimapOpen || !this.controller.active || !this.controller.world) {
+      this.minimapLayer.innerHTML = '';
+      return;
+    }
+    const me = this.controller.getLocalPlayer();
+    const mapLabel = me ? getMapTitle(me.map, this.controller.world) : 'Peta';
+    this.minimapLayer.innerHTML = `
+      <div class="cozy-panel minimap-box pointer-auto">
+        <div class="minimap-head">
+          <span id="ov-mm-title">🗺️ ${this.escapeHtml(mapLabel)}</span>
+          <button id="ov-mm-close" class="cozy-btn sm" style="padding:0 5px;font-size:10px;">✕</button>
+        </div>
+        <canvas id="ov-mm-canvas" class="minimap-canvas" width="136" height="98"></canvas>
+        <div class="minimap-legend">
+          <span>🔵 Kamu</span><span>🩷 Pasangan</span><span>🟡 Warga</span>
+        </div>
+      </div>
+    `;
+    this.minimapLayer.querySelector('#ov-mm-close')?.addEventListener('click', () => {
+      this.minimapOpen = false;
+      this.renderMinimap();
+      this.renderHud();
+    });
+    this.drawMinimapCanvas();
+    this.minimapTimer = window.setInterval(() => this.drawMinimapCanvas(), 140);
+  }
+
+  private drawMinimapCanvas() {
+    const canvas = this.minimapLayer.querySelector('#ov-mm-canvas') as HTMLCanvasElement | null;
+    const world = this.controller.world;
+    const me = this.controller.getLocalPlayer();
+    if (!canvas || !world || !me) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const titleEl = this.minimapLayer.querySelector('#ov-mm-title');
+    if (titleEl) titleEl.textContent = `🗺️ ${getMapTitle(me.map, world)}`;
+
+    const def = getMapDef(me.map, world);
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.fillStyle = me.map === 'mine' ? '#1c1724' : me.map === 'house' ? '#2c1f1a' : '#2d4d2c';
+    ctx.fillRect(0, 0, w, h);
+
+    const sx = w / def.width;
+    const sy = h / def.height;
+
+    for (let y = 0; y < def.height; y++) {
+      for (let x = 0; x < def.width; x++) {
+        if (def.onsen?.[y]?.[x]) {
+          ctx.fillStyle = '#5eead4';
+        } else if (def.water[y]?.[x]) {
+          ctx.fillStyle = '#38bdf8';
+        } else if (def.solid[y]?.[x]) {
+          ctx.fillStyle = me.map === 'mine' ? '#4b3f5e' : '#3a5735';
+        } else if (def.tillable[y]?.[x]) {
+          ctx.fillStyle = me.map === 'greenhouse' ? '#6da863' : '#659b57';
+        } else {
+          ctx.fillStyle = me.map === 'mine' ? '#2d2638' : me.map === 'beach' ? '#e7cf96' : '#c9aa76';
+        }
+        ctx.fillRect(x * sx, y * sy, Math.ceil(sx), Math.ceil(sy));
+      }
+    }
+
+    // Portals (bright cyan markers)
+    ctx.fillStyle = '#67e8f9';
+    for (const pt of def.portals) {
+      ctx.fillRect(pt.tx * sx, pt.ty * sy, Math.max(3, sx), Math.max(3, sy));
+    }
+
+    // Mine monsters (red dots)
+    if (me.map === 'mine') {
+      ctx.fillStyle = '#ef4444';
+      for (const m of world.mineMonsters || []) {
+        ctx.beginPath();
+        ctx.arc((m.x / TILE_SIZE) * sx, (m.y / TILE_SIZE) * sy, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Live Villagers (gold dots)
+    const scene = this.sceneGetter();
+    if (scene) {
+      ctx.fillStyle = '#fde047';
+      for (const v of scene.getVillagerPositions()) {
+        ctx.beginPath();
+        ctx.arc((v.x / TILE_SIZE) * sx, (v.y / TILE_SIZE) * sy, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Partner (pink dot)
+    const partner = this.controller.getPartner();
+    if (partner && partner.map === me.map) {
+      ctx.fillStyle = '#f472b6';
+      ctx.beginPath();
+      ctx.arc((partner.x / TILE_SIZE) * sx, (partner.y / TILE_SIZE) * sy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Local player (blue dot with white ring)
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc((me.x / TILE_SIZE) * sx, (me.y / TILE_SIZE) * sy, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2563eb';
+    ctx.beginPath();
+    ctx.arc((me.x / TILE_SIZE) * sx, (me.y / TILE_SIZE) * sy, 2.8, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   private syncInputLock() {
@@ -491,13 +845,15 @@ export class AppUI {
 
           <label class="field-label">Pilih Karakter</label>
           <div class="avatar-grid">
-            ${AVATARS.map(
-              (a) => `
+            ${AVATARS.filter((a) => !a.unlockId)
+              .map(
+                (a) => `
               <button type="button" class="avatar-opt ${this.selectedAvatar === a.id ? 'selected' : ''}" data-avatar="${a.id}">
                 <img class="pixel-img" src="${resolveIcon(`assets/chars/${a.id}_face.png`)}" alt="${a.label}" />
                 <span>${a.label}</span>
               </button>`
-            ).join('')}
+              )
+              .join('')}
           </div>
 
           <div class="mode-tabs">
@@ -629,6 +985,11 @@ export class AppUI {
     const partner = this.controller.getPartner();
     const energyPct = Math.max(0, Math.min(100, Math.round((me.energy / me.maxEnergy) * 100)));
     const waterPct = Math.max(0, Math.min(100, Math.round((me.waterLevel / me.maxWater) * 100)));
+    const curHp = me.hp ?? 100;
+    const maxHp = me.maxHp ?? 100;
+    const hpPct = Math.max(0, Math.min(100, Math.round((curHp / Math.max(1, maxHp)) * 100)));
+    const showHp = me.map === 'mine' || curHp < maxHp;
+    const hasPicnicBuff = me.picnicBuffDay === world.day;
     const activeSlot = me.inventory[me.selectedSlot];
     const activeDef = activeSlot ? ITEM_BY_ID[activeSlot.itemId] : null;
     const isCoop = this.controller.net.role !== 'solo';
@@ -644,6 +1005,7 @@ export class AppUI {
 
     const letterCount = world.couple?.loveLetters?.length || 0;
     const coupleBadge = world.couple?.married ? '💍' : letterCount > 0 ? `<span class="badge-dot">${letterCount}</span>` : '';
+    const drawerNotif = this.chatUnread + letterCount;
 
     const getToolLevel = (itemId?: string) => {
       if (!itemId) return 0;
@@ -654,6 +1016,7 @@ export class AppUI {
     };
     const activeTier = getToolLevel(activeDef?.id);
     const activeTierLabel = activeTier > 0 ? ` [${TOOL_TIER_NAMES[activeTier]}]` : '';
+    const activeQualLabel = getQualityLabel(activeSlot?.quality);
 
     const partnerChip = isCoop
       ? partner
@@ -689,11 +1052,19 @@ export class AppUI {
       ? `
         <div class="cozy-panel mobile-drawer pointer-auto">
           <div class="mobile-drawer-loc">
-            <span>📍 ${getMapTitle(me.map, world)}</span>
+            <span>📍 ${getMapTitle(me.map, world)}${hasPicnicBuff ? ' • 🧺 +15% Lari' : ''}</span>
             ${partner ? `<span class="mobile-drawer-sub">💕 ${this.escapeHtml(partner.name)} di ${getMapTitle(partner.map, world)}</span>` : ''}
           </div>
+          <button id="ov-btn-chat-m" class="mobile-drawer-item">
+            <span>💬 Obrolan Cepat</span>
+            <span>${this.chatUnread > 0 ? `<span class="badge-dot">${this.chatUnread}</span>` : this.chatOpen ? '✔' : ''}</span>
+          </button>
+          <button id="ov-btn-map-m" class="mobile-drawer-item">
+            <span>🗺️ Peta Mini</span>
+            <span>${this.minimapOpen ? '✔ Aktif' : ''}</span>
+          </button>
           <button id="ov-btn-couple-m" class="mobile-drawer-item">
-            <span>💕 Buku Kita</span>
+            <span>💕 Buku Kita &amp; Gaya</span>
             <span>${coupleBadge}</span>
           </button>
           <button id="ov-btn-craft-m" class="mobile-drawer-item">
@@ -726,21 +1097,31 @@ export class AppUI {
           <span class="hud-divider"></span>
           <span class="gold-text">💰 ${world.gold}g</span>
           <span class="hud-divider hud-map-sep"></span>
-          <span class="hud-map-loc">📍 ${getMapTitle(me.map, world)}</span>
+          <span class="hud-map-loc">📍 ${getMapTitle(me.map, world)}${hasPicnicBuff ? ' 🧺' : ''}</span>
           <span class="hud-divider hud-mobile-only"></span>
           <span class="mini-gauge hud-mobile-only" title="Energi: ${me.energy}/${me.maxEnergy}">
             <span>⚡</span><span class="mini-gauge-bar"><span class="mini-gauge-fill energy" style="width:${energyPct}%"></span></span><span class="mini-gauge-val">${me.energy}</span>
           </span>
-          <span class="mini-gauge hud-mobile-only" title="Air Penyiram: ${me.waterLevel}/${me.maxWater}">
-            <span>💧</span><span class="mini-gauge-bar"><span class="mini-gauge-fill water" style="width:${waterPct}%"></span></span><span class="mini-gauge-val">${me.waterLevel}</span>
-          </span>
+          ${
+            showHp
+              ? `<span class="mini-gauge hud-mobile-only" title="HP: ${curHp}/${maxHp}">
+                   <span>❤️</span><span class="mini-gauge-bar"><span class="mini-gauge-fill hp" style="width:${hpPct}%"></span></span><span class="mini-gauge-val">${curHp}</span>
+                 </span>`
+              : `<span class="mini-gauge hud-mobile-only" title="Air Penyiram: ${me.waterLevel}/${me.maxWater}">
+                   <span>💧</span><span class="mini-gauge-bar"><span class="mini-gauge-fill water" style="width:${waterPct}%"></span></span><span class="mini-gauge-val">${me.waterLevel}</span>
+                 </span>`
+          }
         </div>
 
         <div class="hud-actions hud-desktop-actions pointer-auto">
           ${partnerChip}
-          <button id="ov-btn-couple" class="cozy-btn sm" title="Surat Cinta, Buku Kenangan, Peliharaan & Pernikahan (L)">💕 Kita ${coupleBadge}</button>
-          <button id="ov-btn-craft" class="cozy-btn sm" title="Merakit Sprinkler, Peti Bersama, Tungku & Mesin Artisan (K)">🔨 Rakit</button>
-          <button id="ov-btn-board" class="cozy-btn sm" title="Quest, Warga & Kalender (Q)">
+          <button id="ov-btn-chat" class="cozy-btn sm" title="Obrolan Cepat & Balon Chat (T)">
+            💬 ${this.chatUnread > 0 ? `<span class="badge-dot">${this.chatUnread}</span>` : ''}
+          </button>
+          <button id="ov-btn-map" class="cozy-btn sm" title="Peta Mini (N)">🗺️</button>
+          <button id="ov-btn-couple" class="cozy-btn sm" title="Surat Cinta, Buku Kenangan, Gaya & Pernikahan (L)">💕 Kita ${coupleBadge}</button>
+          <button id="ov-btn-craft" class="cozy-btn sm" title="Merakit Sprinkler, Bom, Peti Bersama & Mesin (K)">🔨 Rakit</button>
+          <button id="ov-btn-board" class="cozy-btn sm" title="Quest, Warga, Keahlian & Kalender (Q)">
             📋 Desa ${questNotifCount > 0 ? `<span class="badge-dot">${questNotifCount}</span>` : ''}
           </button>
           <button id="ov-btn-bag" class="cozy-btn sm" title="Tas (I)">🎒 Tas</button>
@@ -751,17 +1132,26 @@ export class AppUI {
         <div class="hud-mobile-actions pointer-auto">
           ${mobilePartnerChip}
           <button id="ov-btn-bag-m" class="cozy-btn icon-m" title="Tas">🎒</button>
-          <button id="ov-btn-board-m" class="cozy-btn icon-m" title="Desa, Quest & Kalender">
+          <button id="ov-btn-board-m" class="cozy-btn icon-m" title="Desa, Quest, Keahlian & Kalender">
             📋${questNotifCount > 0 ? `<span class="corner-badge">${questNotifCount}</span>` : ''}
           </button>
           <button id="ov-btn-drawer-m" class="cozy-btn icon-m ${this.mobileMenuOpen ? 'active' : ''}" title="Menu Lainnya">
-            ${this.mobileMenuOpen ? '✕' : '☰'}${!this.mobileMenuOpen && letterCount > 0 ? `<span class="corner-badge pink">${letterCount}</span>` : ''}
+            ${this.mobileMenuOpen ? '✕' : '☰'}${!this.mobileMenuOpen && drawerNotif > 0 ? `<span class="corner-badge pink">${drawerNotif}</span>` : ''}
           </button>
           ${mobileDrawerHtml}
         </div>
       </div>
 
       <div class="cozy-pill hud-gauges pointer-auto">
+        ${
+          showHp
+            ? `<div class="gauge-col" title="HP: ${curHp}/${maxHp}">
+                 <span>❤️</span>
+                 <div class="gauge-track"><div class="gauge-fill-hp" style="height:${hpPct}%"></div></div>
+                 <span>${curHp}</span>
+               </div>`
+            : ''
+        }
         <div class="gauge-col" title="Energi: ${me.energy}/${me.maxEnergy}">
           <span>⚡</span>
           <div class="gauge-track"><div class="gauge-fill-energy" style="height:${energyPct}%"></div></div>
@@ -779,7 +1169,7 @@ export class AppUI {
           <div class="cozy-pill active-item-tag ${this.itemTagVisible ? 'mobile-flash' : ''}">
             ${
               activeDef
-                ? `<img class="pixel-img" src="${resolveIcon(activeDef.icon)}" alt="" /><span>${this.escapeHtml(activeDef.name)}${activeTierLabel}${activeDef.id === 'watering_can' ? ` (${me.waterLevel}/${me.maxWater})` : ''}</span>`
+                ? `<img class="pixel-img" src="${resolveIcon(activeDef.icon)}" alt="" /><span>${this.escapeHtml(activeDef.name)}${activeTierLabel}${activeQualLabel}${activeDef.id === 'watering_can' ? ` (${me.waterLevel}/${me.maxWater})` : ''}</span>`
                 : '<span>Tangan Kosong</span>'
             }
           </div>
@@ -799,10 +1189,11 @@ export class AppUI {
               const def = slot ? ITEM_BY_ID[slot.itemId] : null;
               const tlv = getToolLevel(def?.id);
               return `
-                <button class="inv-slot ${me.selectedSlot === idx ? 'selected' : ''}" data-slot="${idx}" title="${def ? this.escapeHtml(def.name) : `Slot ${idx + 1}`}">
+                <button class="inv-slot ${me.selectedSlot === idx ? 'selected' : ''}" data-slot="${idx}" title="${def ? this.escapeHtml(`${def.name}${getQualityLabel(slot?.quality)}`) : `Slot ${idx + 1}`}">
                   <span class="inv-num">${idx + 1}</span>
                   ${tlv > 0 ? `<span class="tier-badge t${tlv}">+${tlv}</span>` : ''}
                   ${def ? `<img class="pixel-img" src="${resolveIcon(def.icon)}" alt="${this.escapeHtml(def.name)}" />` : ''}
+                  ${qualityStarHtml(slot?.quality)}
                   ${slot && slot.qty > 1 ? `<span class="inv-qty">${slot.qty}</span>` : ''}
                 </button>`;
             })
@@ -811,6 +1202,8 @@ export class AppUI {
       </div>
     `;
 
+    this.hudLayer.querySelector('#ov-btn-chat')?.addEventListener('click', () => this.toggleChat());
+    this.hudLayer.querySelector('#ov-btn-map')?.addEventListener('click', () => this.toggleMinimap());
     this.hudLayer.querySelector('#ov-btn-couple')?.addEventListener('click', () => this.openModal('couple'));
     this.hudLayer.querySelector('#ov-btn-craft')?.addEventListener('click', () => this.openModal('craft'));
     this.hudLayer.querySelector('#ov-btn-board')?.addEventListener('click', () => this.openModal('board'));
@@ -833,6 +1226,8 @@ export class AppUI {
       if (this.mobileMenuOpen) this.mobileEmotesOpen = false;
       this.renderHud();
     });
+    this.hudLayer.querySelector('#ov-btn-chat-m')?.addEventListener('click', () => this.toggleChat());
+    this.hudLayer.querySelector('#ov-btn-map-m')?.addEventListener('click', () => this.toggleMinimap());
     this.hudLayer.querySelector('#ov-btn-couple-m')?.addEventListener('click', () => this.openModal('couple'));
     this.hudLayer.querySelector('#ov-btn-craft-m')?.addEventListener('click', () => this.openModal('craft'));
     this.hudLayer.querySelector('#ov-btn-mute-m')?.addEventListener('click', () => {
@@ -973,6 +1368,8 @@ export class AppUI {
       this.renderInventoryModal(me);
     } else if (this.activeModal === 'board') {
       this.renderBoardModal(world, me);
+    } else if (this.activeModal === 'community_hall') {
+      this.renderCommunityHallModal(world, me);
     } else if (this.activeModal === 'kitchen') {
       this.renderKitchenModal(me);
     } else if (this.activeModal === 'craft') {
@@ -1088,13 +1485,13 @@ export class AppUI {
 
     const renderVillagersTab = () => `
       <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
-        Sapa warga setiap hari (+20❤️) dan beri hadiah kesukaannya! Di <b>2❤️</b> warga memberi bonus spesial, dan <b>3❤️ Pak Budi</b> membuka diskon toko 10%!
+        Warga berjalan hidup mengikuti jadwal harian di Alun-Alun, Pantai Selatan, & Hutan Rahasia! Sapa setiap hari (+20❤️) dan beri hadiah favoritnya!
       </div>
       ${VILLAGERS.map((v) => {
         const fr = world.friendships?.[v.id];
         const hearts = getNpcHearts(world, v.id);
         const pts = fr?.points || 0;
-        const sched = getVillagerScheduleTarget(v, world.minutes);
+        const sched = getVillagerScheduleTarget(v, world.minutes, world);
         const isBday = v.birthday === todayCal;
         const knownLoves = fr?.knownLoves || [];
         const knownLikes = fr?.knownLikes || [];
@@ -1111,7 +1508,7 @@ export class AppUI {
               </div>
               <div style="font-size:11px;color:var(--ink-muted);margin:3px 0 5px;">${this.escapeHtml(v.bio)}</div>
               <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px;">
-                <span class="mini-pill">📍 ${this.escapeHtml(sched.place)}</span>
+                <span class="mini-pill blue">📍 ${this.escapeHtml(mapDisplayName(sched.map))} • ${this.escapeHtml(sched.place)}</span>
                 <span class="mini-pill ${isBday ? 'pink' : ''}">🎂 Hari ${v.birthday}${isBday ? ' (Hari ini!)' : ''}</span>
                 <span class="mini-pill ${fr?.talkedToday ? 'green' : ''}">${fr?.talkedToday ? '✔ Disapa' : '○ Belum disapa'}</span>
                 <span class="mini-pill ${fr?.giftedToday ? 'green' : ''}">${fr?.giftedToday ? '🎁 Sudah hadiah' : '○ Hadiah'}</span>
@@ -1126,6 +1523,41 @@ export class AppUI {
             </div>
           </div>
         `;
+      }).join('')}
+    `;
+
+    const renderSkillsTab = () => `
+      <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
+        Asah 5 keahlianmu lewat kerja nyata di kebun, gua tambang, kolam/laut, hutan, & pertarungan! Naik level membuka resep canggih, peluang panen <b>⭐/🌟</b>, & bonus Max HP!
+      </div>
+      ${SKILL_DEFS.map((sk) => {
+        const prog = me.skills?.[sk.id] || { xp: 0, level: 1 };
+        const lv = prog?.level || 1;
+        const curXp = typeof prog?.xp === 'number' ? prog.xp : 0;
+        const nextXp = getXpForNextLevel(lv);
+        const pct = nextXp === null ? 100 : Math.min(100, Math.round((curXp / Math.max(1, nextXp)) * 100));
+        return `
+          <div class="skill-card">
+            <div class="skill-head">
+              <div style="font-weight:800;font-size:13px;">${sk.icon} ${this.escapeHtml(sk.name)}</div>
+              <div style="display:flex;align-items:center;gap:5px;">
+                <span class="mini-pill amber">Lv.${lv}/10</span>
+                <span style="font-size:11px;color:var(--ink-muted);font-weight:700;">${nextXp === null ? 'MAKS ✨' : `${curXp}/${nextXp} XP`}</span>
+              </div>
+            </div>
+            <div style="font-size:11px;color:var(--ink-muted);">${this.escapeHtml(sk.description)}</div>
+            <div class="skill-bar"><div class="skill-bar-fill" style="width:${pct}%"></div></div>
+            <div class="skill-perks">
+              ${sk.milestones
+                .map(
+                  (m) => `
+                  <div class="skill-perk-row ${lv >= m.level ? 'done' : ''}">
+                    ${lv >= m.level ? '✅' : '🔒'} <b>Lv.${m.level}:</b> ${this.escapeHtml(m.perk)}
+                  </div>`
+                )
+                .join('')}
+            </div>
+          </div>`;
       }).join('')}
     `;
 
@@ -1187,16 +1619,25 @@ export class AppUI {
       <div class="modal-backdrop pointer-auto">
         <div class="cozy-panel modal-card">
           <div class="modal-header">
-            <h2>📋 Papan Desa & Warga</h2>
+            <h2>📋 Papan Desa & Keahlian</h2>
             <button class="cozy-btn sm" id="ov-m-close">✕</button>
           </div>
-          <div class="mode-tabs" style="margin-bottom:10px;">
+          <div class="mode-tabs four" style="margin-bottom:10px;">
             <button class="mode-tab ${this.boardTab === 'quests' ? 'active' : ''}" data-btab="quests">📋 Quest</button>
-            <button class="mode-tab ${this.boardTab === 'villagers' ? 'active' : ''}" data-btab="villagers">❤️ Warga (6)</button>
+            <button class="mode-tab ${this.boardTab === 'villagers' ? 'active' : ''}" data-btab="villagers">❤️ Warga</button>
+            <button class="mode-tab ${this.boardTab === 'skills' ? 'active' : ''}" data-btab="skills">🎓 Skill</button>
             <button class="mode-tab ${this.boardTab === 'calendar' ? 'active' : ''}" data-btab="calendar">📅 Kalender</button>
           </div>
           <div class="modal-scroll">
-            ${this.boardTab === 'quests' ? renderQuestTab() : this.boardTab === 'villagers' ? renderVillagersTab() : renderCalendarTab()}
+            ${
+              this.boardTab === 'quests'
+                ? renderQuestTab()
+                : this.boardTab === 'villagers'
+                  ? renderVillagersTab()
+                  : this.boardTab === 'skills'
+                    ? renderSkillsTab()
+                    : renderCalendarTab()
+            }
           </div>
         </div>
       </div>
@@ -1223,11 +1664,112 @@ export class AppUI {
     });
   }
 
+  // ---------- v5: Balai Desa (Community Hall 4 Bundles) ----------
+  private renderCommunityHallModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
+    const activeBundle = COMMUNITY_BUNDLES.find((b) => b.id === this.bundleTab) || COMMUNITY_BUNDLES[0];
+    const doneCountAll = COMMUNITY_BUNDLES.filter((b) => (world.bundles?.[b.id]?.length || 0) >= b.slots.length).length;
+    const doneSlots = world.bundles?.[activeBundle.id] || [];
+    const bundleComplete = doneSlots.length >= activeBundle.slots.length;
+    const progPct = Math.round((doneSlots.length / activeBundle.slots.length) * 100);
+
+    this.modalLayer.innerHTML = `
+      <div class="modal-backdrop pointer-auto">
+        <div class="cozy-panel modal-card">
+          <div class="modal-header">
+            <h2>🏛️ Balai Desa (Bundel)</h2>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="mini-pill ${doneCountAll === 4 ? 'green' : 'amber'}">🏆 ${doneCountAll}/4 Tuntas</span>
+              <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
+            Sumbangkan hasil panen, tambang, ikan, & kuliner bersama pasangan untuk membuka <b>Rumah Kaca</b>, <b>Hutan Rahasia & Onsen</b>, <b>Bibit Pohon Buah</b>, & <b>+10⚡ Max Energi</b>!
+          </div>
+          <div class="mode-tabs four" style="margin-bottom:10px;">
+            ${COMMUNITY_BUNDLES.map((b) => {
+              const cnt = world.bundles?.[b.id]?.length || 0;
+              const full = cnt >= b.slots.length;
+              return `<button class="mode-tab ${this.bundleTab === b.id ? 'active' : ''}" data-brm="${b.id}">
+                ${b.icon} ${cnt}/${b.slots.length}${full ? '✔' : ''}
+              </button>`;
+            }).join('')}
+          </div>
+          <div class="modal-scroll">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+              <span style="font-weight:800;font-size:14px;">${activeBundle.icon} ${this.escapeHtml(activeBundle.name)}</span>
+              <span class="mini-pill ${bundleComplete ? 'green' : 'amber'}">${doneSlots.length}/${activeBundle.slots.length} Slot</span>
+            </div>
+            <div class="skill-bar" style="margin-bottom:10px;"><div class="skill-bar-fill" style="width:${progPct}%"></div></div>
+
+            ${activeBundle.slots
+              .map((slot) => {
+                const isDone = doneSlots.includes(slot.id);
+                const minQ = slot.minQuality || 0;
+                const have = countItemWithMinQuality(me, slot.acceptedItemIds, minQ);
+                const canGive = !isDone && have >= slot.qty;
+                return `
+                  <div class="bundle-card ${isDone ? 'done' : canGive ? 'ready' : ''}">
+                    <div class="bundle-icons">
+                      ${slot.acceptedItemIds
+                        .slice(0, 2)
+                        .map((id) => {
+                          const it = ITEM_BY_ID[id];
+                          return it ? `<img class="pixel-img" src="${resolveIcon(it.icon)}" alt="${this.escapeHtml(it.name)}" />` : '';
+                        })
+                        .join('')}
+                    </div>
+                    <div class="shop-info">
+                      <div class="shop-name">
+                        ${this.escapeHtml(slot.label)}
+                        ${minQ === 1 ? `<span class="mini-pill amber" style="margin-left:4px;">⭐ Perak+</span>` : ''}
+                      </div>
+                      <div class="shop-desc">
+                        ${isDone ? '✔ Sudah disumbangkan bersama!' : `Di tasmu: ${have}/${slot.qty} siap sumbang`}
+                      </div>
+                    </div>
+                    ${
+                      isDone
+                        ? `<span class="mini-pill green">✔ Tuntas</span>`
+                        : `<button class="cozy-btn sm ${canGive ? 'green' : ''}" data-cbundle="${activeBundle.id}" data-cslot="${slot.id}" ${canGive ? '' : 'disabled'}>🏛️ Sumbang</button>`
+                    }
+                  </div>`;
+              })
+              .join('')}
+
+            <div class="bundle-reward-box">
+              <b>🎁 Hadiah Menuntaskan Bundel Ini:</b><br/>
+              ${this.escapeHtml(activeBundle.rewardTitle)}
+              ${bundleComplete ? `<div style="margin-top:4px;color:#166534;font-weight:800;">✅ Hadiah Bundel Ini Sudah Terbuka!</div>` : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-brm]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.bundleTab = b.dataset.brm as BundleRoomId;
+        this.renderModal();
+      });
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-cbundle]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.requestContributeBundle(b.dataset.cbundle as BundleRoomId, b.dataset.cslot!);
+      });
+    });
+  }
+
   private renderShopModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
-    const seasonalStock = getSeasonalShopItems(world.season);
+    const farmLv = getSkillLevel(me, 'farming');
+    const canTrees = Boolean(world.fruitTreesUnlocked || farmLv >= 4);
+    const seasonalStock = getSeasonalShopItems(world.season, {
+      fruitTreesUnlocked: world.fruitTreesUnlocked,
+      farmingLevel: farmLv,
+    });
     const sellable = me.inventory
       .map((slot, idx) => ({ slot, idx, def: slot ? ITEM_BY_ID[slot.itemId] : null }))
-      .filter((x) => x.slot && x.def && x.def.category !== 'tool' && x.def.sellPrice > 0);
+      .filter((x) => x.slot && x.def && x.def.category !== 'tool' && x.def.category !== 'weapon' && x.def.sellPrice > 0);
     const hasDiscount = getNpcHearts(world, 'pak_budi') >= 3;
 
     this.modalLayer.innerHTML = `
@@ -1243,6 +1785,7 @@ export class AppUI {
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
             <span class="mini-pill amber">${seasonEmoji(world.season)} Stok ${this.escapeHtml(world.season)}</span>
             ${hasDiscount ? `<span class="mini-pill green">🎉 Diskon Persahabatan (3❤️) -10%</span>` : ''}
+            ${canTrees ? `<span class="mini-pill green">🍎 Bibit Pohon Buah Terbuka!</span>` : `<span class="mini-pill">🔒 Pohon Buah: Bundel Ikan / Bertani Lv.4</span>`}
           </div>
           <div style="display:flex;gap:6px;margin-bottom:10px;">
             <button class="mode-tab ${this.shopTab === 'buy' ? 'active' : ''}" data-stab="buy" style="flex:1;">🌱 Beli Benih & Bekal</button>
@@ -1269,18 +1812,20 @@ export class AppUI {
                 : sellable.length === 0
                   ? `<p style="text-align:center;color:var(--ink-muted);font-size:13px;padding:24px 0;">Belum ada hasil panen, ikan, atau barang di tas untuk dijual.</p>`
                   : sellable
-                      .map(
-                        ({ slot, idx, def }) => `
+                      .map(({ slot, idx, def }) => {
+                        const unit = getItemSellPrice(def!.id, slot!.quality);
+                        const qTag = getQualityLabel(slot!.quality);
+                        return `
                     <div class="shop-row">
                       <img class="pixel-img" src="${resolveIcon(def!.icon)}" alt="${this.escapeHtml(def!.name)}" />
                       <div class="shop-info">
-                        <div class="shop-name">${this.escapeHtml(def!.name)} ×${slot!.qty}</div>
-                        <div class="shop-desc">Harga jual: ${def!.sellPrice}g / buah</div>
+                        <div class="shop-name">${this.escapeHtml(def!.name)}${qTag} ×${slot!.qty}</div>
+                        <div class="shop-desc">Harga jual: <b>${unit}g</b> / buah</div>
                       </div>
                       <button class="cozy-btn sm" data-sell="${idx}" data-qty="1">Jual 1</button>
                       <button class="cozy-btn sm primary" data-sell="${idx}" data-qty="${slot!.qty}">Semua</button>
-                    </div>`
-                      )
+                    </div>`;
+                      })
                       .join('')
             }
           </div>
@@ -1313,7 +1858,9 @@ export class AppUI {
       .map((rec) => {
         const out = ITEM_BY_ID[rec.outputId];
         if (!out) return '';
+        const skillOk = hasRecipeSkill(me, rec);
         const ok = canMakeRecipe(me, rec);
+        const skDef = rec.reqSkill ? SKILL_BY_ID[rec.reqSkill] : null;
         return `
           <div class="recipe-card ${ok ? 'ready' : ''}">
             <div class="recipe-head">
@@ -1322,13 +1869,19 @@ export class AppUI {
                 <div class="shop-name">
                   ${this.escapeHtml(out.name)}${rec.outputQty > 1 ? ` ×${rec.outputQty}` : ''}
                   ${out.energyRestore ? `<span class="mini-pill green" style="margin-left:4px;">⚡+${out.energyRestore}</span>` : ''}
+                  ${out.hpRestore ? `<span class="mini-pill pink" style="margin-left:4px;">❤️+${out.hpRestore}</span>` : ''}
                   ${out.sellPrice > 0 ? `<span class="gold-text" style="font-size:11px;margin-left:4px;">💰${out.sellPrice}g</span>` : ''}
                 </div>
                 <div class="shop-desc">${this.escapeHtml(out.description)}</div>
               </div>
-              <button class="cozy-btn sm ${ok ? 'green' : ''}" ${actionAttr}="${rec.id}" ${ok ? '' : 'disabled'}>${btnLabel}</button>
+              <button class="cozy-btn sm ${ok ? 'green' : ''}" ${actionAttr}="${rec.id}" ${ok ? '' : 'disabled'}>${skillOk ? btnLabel : '🔒 Kunci'}</button>
             </div>
             <div class="recipe-ings">
+              ${
+                rec.reqSkill && rec.reqLevel
+                  ? `<span class="ing-pill ${skillOk ? 'ok' : 'miss'}">${skillOk ? '✅' : '🔒'} ${skDef?.icon || ''} ${skDef?.name || rec.reqSkill} Lv.${rec.reqLevel}</span>`
+                  : ''
+              }
               ${rec.ingredients
                 .map((ing) => {
                   const isAnyFish = ing.itemId === 'ANY_FISH';
@@ -1429,8 +1982,9 @@ export class AppUI {
                 .map((slot, idx) => {
                   const def = slot ? ITEM_BY_ID[slot.itemId] : null;
                   return `
-                    <button class="inv-slot" data-cwithdraw="${idx}" data-cqty="${slot?.qty || 0}" ${slot ? '' : 'disabled'} title="${def ? `Ambil ${this.escapeHtml(def.name)} ×${slot!.qty}` : 'Kosong'}">
+                    <button class="inv-slot" data-cwithdraw="${idx}" data-cqty="${slot?.qty || 0}" ${slot ? '' : 'disabled'} title="${def ? `Ambil ${this.escapeHtml(def.name)}${getQualityLabel(slot?.quality)} ×${slot!.qty}` : 'Kosong'}">
                       ${def ? `<img class="pixel-img" src="${resolveIcon(def.icon)}" alt="${this.escapeHtml(def.name)}" />` : ''}
+                      ${qualityStarHtml(slot?.quality)}
                       ${slot && slot.qty > 1 ? `<span class="inv-qty">${slot.qty}</span>` : ''}
                     </button>`;
                 })
@@ -1447,7 +2001,7 @@ export class AppUI {
                   <div class="shop-row">
                     <img class="pixel-img" src="${resolveIcon(def!.icon)}" alt="${this.escapeHtml(def!.name)}" />
                     <div class="shop-info">
-                      <div class="shop-name">${this.escapeHtml(def!.name)} ×${slot!.qty}</div>
+                      <div class="shop-name">${this.escapeHtml(def!.name)}${getQualityLabel(slot!.quality)} ×${slot!.qty}</div>
                       <div class="shop-desc">${this.escapeHtml(def!.description)}</div>
                     </div>
                     <button class="cozy-btn sm" data-cdep="${idx}" data-qty="1">Simpan 1</button>
@@ -1475,14 +2029,20 @@ export class AppUI {
     });
   }
 
-  public startFishing(data: { fishId: string; tx: number; ty: number }) {
+  public startFishing(data: { fishId: string; tx: number; ty: number; usedBait?: boolean }) {
     this.stopFishing();
     const fish = FISH_BY_ID[data.fishId];
     const diff = fish?.difficulty || 1;
-    const barWidth = Math.max(19, 36 - diff * 4);
+    const me = this.controller.getLocalPlayer();
+    const world = this.controller.world;
+    const fishLv = me ? getSkillLevel(me, 'fishing') : 1;
+    const bundleBonus = world?.fruitTreesUnlocked ? 5 : 0;
+    const barWidth = Math.min(48, Math.max(19, 34 - diff * 4 + (fishLv - 1) * 2.2 + bundleBonus));
+    const usedBait = Boolean(data.usedBait);
 
     const session: FishingSession = {
       fishId: data.fishId,
+      usedBait,
       phase: 'waiting',
       waitTimer: null,
       rafId: null,
@@ -1500,7 +2060,7 @@ export class AppUI {
     this.renderFishingWaiting();
     this.syncInputLock();
 
-    const waitMs = 1100 + Math.random() * 1100;
+    const waitMs = usedBait ? 520 + Math.random() * 520 : 1100 + Math.random() * 1100;
     session.waitTimer = window.setTimeout(() => {
       if (this.fishingSession !== session) return;
       session.phase = 'reeling';
@@ -1527,10 +2087,12 @@ export class AppUI {
 
   private renderFishingWaiting() {
     const isOcean = this.controller.getLocalPlayer()?.map === 'beach';
+    const hasBait = Boolean(this.fishingSession?.usedBait);
     this.fishingLayer.innerHTML = `
       <div class="fishing-backdrop pointer-auto">
         <div class="cozy-panel fishing-card">
           <h3 style="margin:0 0 4px;">🎣 ${isOcean ? 'Memancing di Pantai Selatan' : 'Memancing di Kolam'}</h3>
+          ${hasBait ? `<span class="mini-pill green">🪱 Umpan Aktif (2× Lebih Cepat!)</span>` : ''}
           <div class="fish-bobber-wrap">
             <div class="fish-bobber">🛟</div>
             <div style="font-size:13px;font-weight:700;color:var(--ink-muted);">Menunggu ikan menyambar kail...</div>
@@ -1647,8 +2209,9 @@ export class AppUI {
 
       if (s.progress >= 100) {
         const wonFishId = s.fishId;
+        const usedBait = s.usedBait;
         this.stopFishing();
-        this.controller.requestCatchFish(wonFishId);
+        this.controller.requestCatchFish(wonFishId, usedBait);
         return;
       }
       if (s.progress <= 0) {
@@ -1666,10 +2229,13 @@ export class AppUI {
 
   private renderShippingModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
     const queued = Object.entries(world.shippingBin).filter(([, q]) => q > 0);
-    const estGold = queued.reduce((acc, [id, q]) => acc + (ITEM_BY_ID[id]?.sellPrice || 0) * q, 0);
+    const estGold = queued.reduce((acc, [rawKey, q]) => {
+      const { itemId, quality } = parseShippingKey(rawKey);
+      return acc + getItemSellPrice(itemId, quality) * q;
+    }, 0);
     const shippable = me.inventory
       .map((slot, idx) => ({ slot, idx, def: slot ? ITEM_BY_ID[slot.itemId] : null }))
-      .filter((x) => x.slot && x.def && x.def.category !== 'tool' && x.def.sellPrice > 0);
+      .filter((x) => x.slot && x.def && x.def.category !== 'tool' && x.def.category !== 'weapon' && x.def.sellPrice > 0);
 
     this.modalLayer.innerHTML = `
       <div class="modal-backdrop pointer-auto">
@@ -1680,25 +2246,36 @@ export class AppUI {
           </div>
           <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
             Barang di Kotak Kirim akan terjual otomatis saat kalian tidur malam ini!
-            ${queued.length > 0 ? `<div style="margin-top:4px;color:var(--ink);font-weight:700;">Di dalam kotak: ${queued.map(([id, q]) => `${ITEM_BY_ID[id]?.name} ×${q}`).join(', ')} (Est. <span class="gold-text">+${estGold}g</span>)</div>` : ''}
+            ${
+              queued.length > 0
+                ? `<div style="margin-top:4px;color:var(--ink);font-weight:700;">Di dalam kotak: ${queued
+                    .map(([rawKey, q]) => {
+                      const { itemId, quality } = parseShippingKey(rawKey);
+                      return `${ITEM_BY_ID[itemId]?.name || itemId}${getQualityLabel(quality)} ×${q}`;
+                    })
+                    .join(', ')} (Est. <span class="gold-text">+${estGold}g</span>)</div>`
+                : ''
+            }
           </div>
           <div class="modal-scroll">
             ${
               shippable.length === 0
                 ? `<p style="text-align:center;color:var(--ink-muted);font-size:13px;padding:20px 0;">Tasmu belum memiliki hasil panen, ikan, atau bahan untuk dikirim.</p>`
                 : shippable
-                    .map(
-                      ({ slot, idx, def }) => `
+                    .map(({ slot, idx, def }) => {
+                      const unit = getItemSellPrice(def!.id, slot!.quality);
+                      const qTag = getQualityLabel(slot!.quality);
+                      return `
                   <div class="shop-row">
                     <img class="pixel-img" src="${resolveIcon(def!.icon)}" alt="${this.escapeHtml(def!.name)}" />
                     <div class="shop-info">
-                      <div class="shop-name">${this.escapeHtml(def!.name)} ×${slot!.qty}</div>
-                      <div class="shop-desc">Nilai jual: ${def!.sellPrice}g / buah</div>
+                      <div class="shop-name">${this.escapeHtml(def!.name)}${qTag} ×${slot!.qty}</div>
+                      <div class="shop-desc">Nilai jual: <b>${unit}g</b> / buah</div>
                     </div>
                     <button class="cozy-btn sm" data-ship="${idx}" data-qty="1">Kirim 1</button>
                     <button class="cozy-btn sm green" data-ship="${idx}" data-qty="${slot!.qty}">Semua</button>
-                  </div>`
-                    )
+                  </div>`;
+                    })
                     .join('')
             }
           </div>
@@ -1734,9 +2311,10 @@ export class AppUI {
                   const def = slot ? ITEM_BY_ID[slot.itemId] : null;
                   const isHighlighted = this.swapFromSlot === idx || (this.swapFromSlot === null && me.selectedSlot === idx);
                   return `
-                    <button class="inv-slot ${isHighlighted ? 'selected' : ''}" data-bslot="${idx}" title="${def ? this.escapeHtml(def.name) : `Slot ${idx + 1}`}">
+                    <button class="inv-slot ${isHighlighted ? 'selected' : ''}" data-bslot="${idx}" title="${def ? this.escapeHtml(`${def.name}${getQualityLabel(slot?.quality)}`) : `Slot ${idx + 1}`}">
                       ${idx < 9 ? `<span class="inv-num">${idx + 1}</span>` : ''}
                       ${def ? `<img class="pixel-img" src="${resolveIcon(def.icon)}" alt="${this.escapeHtml(def.name)}" />` : ''}
+                      ${qualityStarHtml(slot?.quality)}
                       ${slot && slot.qty > 1 ? `<span class="inv-qty">${slot.qty}</span>` : ''}
                     </button>`;
                 })
@@ -1749,11 +2327,15 @@ export class AppUI {
                     <div style="display:flex;align-items:center;gap:10px;min-width:0;">
                       <img class="pixel-img" style="width:32px;height:32px;flex-shrink:0;" src="${resolveIcon(selDef.icon)}" alt="" />
                       <div style="min-width:0;">
-                        <div style="font-weight:800;font-size:13px;">${this.escapeHtml(selDef.name)}${selSlot && selSlot.qty > 1 ? ` ×${selSlot.qty}` : ''}</div>
-                        <div style="font-size:11px;color:var(--ink-muted);">${this.escapeHtml(selDef.description)}</div>
+                        <div style="font-weight:800;font-size:13px;">${this.escapeHtml(selDef.name)}${getQualityLabel(selSlot?.quality)}${selSlot && selSlot.qty > 1 ? ` ×${selSlot.qty}` : ''}</div>
+                        <div style="font-size:11px;color:var(--ink-muted);">${this.escapeHtml(selDef.description)}${selDef.sellPrice > 0 ? ` • Nilai ${getItemSellPrice(selDef.id, selSlot?.quality)}g` : ''}</div>
                       </div>
                     </div>
-                    ${selDef.energyRestore ? `<button id="ov-eat-btn" class="cozy-btn sm green">🍽️ Makan (+${selDef.energyRestore}⚡)</button>` : ''}
+                    ${
+                      selDef.energyRestore || selDef.hpRestore
+                        ? `<button id="ov-eat-btn" class="cozy-btn sm green">🍽️ Pakai (${selDef.energyRestore ? `+${selDef.energyRestore}⚡` : ''}${selDef.energyRestore && selDef.hpRestore ? ' ' : ''}${selDef.hpRestore ? `+${selDef.hpRestore}❤️` : ''})</button>`
+                        : ''
+                    }
                   </div>`
                 : `<div style="margin-top:12px;padding:10px;border-radius:8px;background:#fff9eb;border:1px solid var(--wood-light);font-size:12px;color:var(--ink-muted);text-align:center;">
                     Slot kosong. Pilih item di atas untuk melihat info atau memindahkannya.
@@ -1825,7 +2407,7 @@ export class AppUI {
                       const def = ITEM_BY_ID[en.itemId];
                       return `<div class="shop-row">
                         ${def ? `<img class="pixel-img" src="${resolveIcon(def.icon)}" alt="" />` : ''}
-                        <div class="shop-info"><div class="shop-name">${this.escapeHtml(def?.name || en.itemId)} ×${en.qty}</div></div>
+                        <div class="shop-info"><div class="shop-name">${this.escapeHtml(def?.name || en.itemId)}${getQualityLabel(en.quality)} ×${en.qty}</div></div>
                         <div class="gold-text" style="font-weight:800;">+${en.qty * en.unitPrice}g</div>
                       </div>`;
                     })
@@ -1868,7 +2450,7 @@ export class AppUI {
       <div class="modal-backdrop pointer-auto">
         <div class="cozy-panel modal-card">
           <div class="modal-header">
-            <h2>⚙️ Menu Our Village</h2>
+            <h2>⚙️ Menu Our Village v5</h2>
             <button class="cozy-btn sm" id="ov-m-close">✕</button>
           </div>
           <div class="modal-scroll" style="display:flex;flex-direction:column;gap:10px;">
@@ -1898,12 +2480,23 @@ export class AppUI {
               </div>
             </div>
 
+            <div class="audio-box">
+              <div class="audio-head">
+                <div style="font-weight:800;font-size:13px;">📱 Kontrol Sentuh HP</div>
+                <span class="mini-pill amber">${this.touchControlMode === 'joystick' ? '🕹️ Joystick Halus' : '✚ D-Pad Klasik'}</span>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button id="ov-touch-joy" class="cozy-btn sm ${this.touchControlMode === 'joystick' ? 'primary' : ''}" style="flex:1;">🕹️ Joystick 360°</button>
+                <button id="ov-touch-dpad" class="cozy-btn sm ${this.touchControlMode === 'dpad' ? 'primary' : ''}" style="flex:1;">✚ D-Pad 4 Arah</button>
+              </div>
+            </div>
+
             <div style="padding:10px;border-radius:8px;background:#fff9eb;border:1px solid var(--wood-light);font-size:12px;line-height:1.55;">
-              <b>Kontrol Cepat & Peta Our Village v4:</b><br/>
-              • <b>WASD / Panah</b>: Jalan &nbsp;• <b>Spasi / Klik Petak</b>: Pakai Alat / Pancing / Tambang / Pasang<br/>
-              • <b>E / Enter / Klik</b>: Sapa Warga / Elus Hewan / Kandang / Bengkel / Tungku / Festival / Tidur<br/>
-              • <b>1–9</b>: Hotbar (<b>4</b>: Beliung, <b>6</b>: Joran) &nbsp;• <b>K</b>: Rakit &nbsp;• <b>L</b>: Buku Kita &nbsp;• <b>Q</b>: Desa &nbsp;• <b>I</b>: Tas<br/>
-              • <b>🗺️ 5 Area</b>: Kebun Kita ↔ Rumah Kita ↔ Pantai Selatan (Selatan) ↔ Desa (Timur) ↔ Gua Tambang (Utara Desa)
+              <b>Kontrol Cepat & Peta Our Village v5:</b><br/>
+              • <b>WASD / Panah</b>: Jalan &nbsp;• <b>Spasi / Klik</b>: Pakai Alat / Pedang / Bom / Pancing / Pupuk<br/>
+              • <b>E / Enter / Klik</b>: Sapa Warga / Balai Desa / Kandang / Bengkel / Piknik / Peti Harta / Tidur<br/>
+              • <b>1–9</b>: Hotbar &nbsp;• <b>T</b>: Obrolan &nbsp;• <b>N</b>: Peta Mini &nbsp;• <b>K</b>: Rakit &nbsp;• <b>L</b>: Buku Kita &nbsp;• <b>Q</b>: Desa & Skill<br/>
+              • <b>🗺️ 7 Area</b>: Kebun Kita ↔ Rumah Kita ↔ Rumah Kaca ↔ Hutan & Onsen (Utara) ↔ Pantai (Selatan) ↔ Desa & Balai Desa (Timur) ↔ Gua Tambang 10 Lt. (Utara Desa)
             </div>
 
             ${
@@ -1937,6 +2530,16 @@ export class AppUI {
     `;
 
     this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelector('#ov-touch-joy')?.addEventListener('click', () => {
+      this.setTouchControlMode('joystick');
+      this.showToast('🕹️ Kontrol HP diubah ke Joystick Halus 360°!');
+      this.renderModal();
+    });
+    this.modalLayer.querySelector('#ov-touch-dpad')?.addEventListener('click', () => {
+      this.setTouchControlMode('dpad');
+      this.showToast('✚ Kontrol HP diubah ke D-Pad Klasik!');
+      this.renderModal();
+    });
 
     const musSlider = this.modalLayer.querySelector('#ov-vol-music') as HTMLInputElement | null;
     const musVal = this.modalLayer.querySelector('#ov-vol-music-val');
@@ -2017,6 +2620,7 @@ export class AppUI {
     this.modalLayer.querySelector('#ov-back-lobby')?.addEventListener('click', () => {
       this.stopFishing();
       this.stopFestivalGame();
+      this.stopMinimapTimer();
       this.controller.saveNow();
       this.controller.net.destroy();
       this.controller.active = false;
@@ -2025,7 +2629,11 @@ export class AppUI {
       this.dialogue = null;
       this.mobileMenuOpen = false;
       this.mobileEmotesOpen = false;
+      this.chatOpen = false;
+      this.minimapOpen = false;
       this.hudLayer.innerHTML = '';
+      this.chatLayer.innerHTML = '';
+      this.minimapLayer.innerHTML = '';
       this.modalLayer.innerHTML = '';
       this.dialogueLayer.innerHTML = '';
       (this.root.querySelector('#ov-touch') as HTMLElement).style.display = 'none';
@@ -2212,6 +2820,58 @@ export class AppUI {
             </div>`;
         })
         .join('')}
+
+      <div style="font-weight:800;font-size:13px;margin:12px 0 6px;">⚔️ Tempa Pedang Gua Tambang</div>
+      ${SWORD_FORGE_CATALOG.map((sw) => {
+        const itDef = ITEM_BY_ID[sw.id];
+        const barDef = ITEM_BY_ID[sw.barId];
+        const extraDef = sw.extraId ? ITEM_BY_ID[sw.extraId] : null;
+        const owned = countItem(me, sw.id) > 0;
+        const haveBar = countItem(me, sw.barId);
+        const haveExtra = sw.extraId ? countItem(me, sw.extraId) : 0;
+        const canForge =
+          !owned &&
+          world.gold >= sw.gold &&
+          haveBar >= sw.barQty &&
+          (!sw.extraId || !sw.extraQty || haveExtra >= sw.extraQty);
+        return `
+          <div class="recipe-card ${canForge ? 'ready' : ''}">
+            <div class="recipe-head">
+              ${itDef ? `<img class="pixel-img" src="${resolveIcon(itDef.icon)}" alt="${this.escapeHtml(itDef.name)}" />` : ''}
+              <div class="shop-info">
+                <div class="shop-name">
+                  ${this.escapeHtml(itDef?.name || sw.id)}
+                  <span class="mini-pill pink" style="margin-left:4px;">⚔️ ${sw.damage} DMG</span>
+                </div>
+                <div class="shop-desc">${this.escapeHtml(sw.description)}</div>
+              </div>
+              ${
+                owned
+                  ? `<span class="mini-pill green">✔ Dimiliki</span>`
+                  : `<button class="cozy-btn sm ${canForge ? 'green' : ''}" data-craft-sword="${sw.id}" ${canForge ? '' : 'disabled'}>⚔️ Tempa</button>`
+              }
+            </div>
+            ${
+              !owned
+                ? `<div class="recipe-ings">
+                    <span class="ing-pill ${haveBar >= sw.barQty ? 'ok' : 'miss'}">
+                      ${barDef ? `<img class="pixel-img" src="${resolveIcon(barDef.icon)}" alt="" />` : ''}
+                      ${this.escapeHtml(barDef?.name || sw.barId)} ${haveBar}/${sw.barQty}
+                    </span>
+                    ${
+                      sw.extraId && sw.extraQty
+                        ? `<span class="ing-pill ${haveExtra >= sw.extraQty ? 'ok' : 'miss'}">
+                             ${extraDef ? `<img class="pixel-img" src="${resolveIcon(extraDef.icon)}" alt="" />` : ''}
+                             ${this.escapeHtml(extraDef?.name || sw.extraId)} ${haveExtra}/${sw.extraQty}
+                           </span>`
+                        : ''
+                    }
+                    <span class="ing-pill ${world.gold >= sw.gold ? 'ok' : 'miss'}">💰 ${world.gold}/${sw.gold}g</span>
+                  </div>`
+                : ''
+            }
+          </div>`;
+      }).join('')}
     `;
 
     const woodHave = countItem(me, 'wood');
@@ -2221,9 +2881,11 @@ export class AppUI {
       world.gold >= HOUSE_UPGRADE_COST.gold &&
       woodHave >= HOUSE_UPGRADE_COST.wood &&
       stoneHave >= HOUSE_UPGRADE_COST.stone;
+    const axeLv = me.toolLevels?.axe || 0;
+    const canUnlockForest = !world.forestUnlocked && axeLv >= 2 && world.gold >= FOREST_MANUAL_UNLOCK_COST;
 
     const renderHouseTab = () => `
-      <div class="recipe-card ${canUpgHouse ? 'ready' : ''}" style="margin-bottom:12px;">
+      <div class="recipe-card ${canUpgHouse ? 'ready' : ''}" style="margin-bottom:10px;">
         <div class="recipe-head">
           <span style="font-size:28px;width:34px;text-align:center;">🏡</span>
           <div class="shop-info">
@@ -2247,6 +2909,25 @@ export class AppUI {
         }
       </div>
 
+      ${
+        !world.forestUnlocked
+          ? `<div class="recipe-card ${canUnlockForest ? 'ready' : ''}" style="margin-bottom:12px;">
+              <div class="recipe-head">
+                <span style="font-size:26px;width:34px;text-align:center;">🌲</span>
+                <div class="shop-info">
+                  <div class="shop-name">Buka Jembatan Hutan Rahasia & Onsen</div>
+                  <div class="shop-desc">Singkirkan batu penghalang utara kebun via Kapak Besi Lv.2 + ${FOREST_MANUAL_UNLOCK_COST}g (atau gratis lewat Bundel Tambang di Balai Desa!).</div>
+                </div>
+                <button id="ov-unlock-forest" class="cozy-btn sm ${canUnlockForest ? 'green' : ''}" ${canUnlockForest ? '' : 'disabled'}>🌲 Buka</button>
+              </div>
+              <div class="recipe-ings">
+                <span class="ing-pill ${axeLv >= 2 ? 'ok' : 'miss'}">🪓 Kapak Lv.${axeLv}/2</span>
+                <span class="ing-pill ${world.gold >= FOREST_MANUAL_UNLOCK_COST ? 'ok' : 'miss'}">💰 ${world.gold}/${FOREST_MANUAL_UNLOCK_COST}g</span>
+              </div>
+            </div>`
+          : ''
+      }
+
       <div style="font-weight:800;font-size:13px;margin-bottom:6px;">🛋️ Toko Furnitur Rumah Kita</div>
       <div style="font-size:11px;color:var(--ink-muted);margin-bottom:8px;">
         Beli furnitur lalu pilih di Hotbar saat berada <b>di dalam Rumah Kita</b> untuk mendekorasi ruangan berdua!
@@ -2268,7 +2949,7 @@ export class AppUI {
     const smeltRecipes = ARTISAN_RECIPES.filter((r) => getArtisanKindForRecipe(r.id) === 'furnace');
     const renderSmeltTab = () => `
       <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
-        Gunakan Tungku Peleburan Kang Joko untuk mengubah Bijih Tambang menjadi Batangan Logam siap tempa!
+        Gunakan Tungku Peleburan Kang Joko untuk mengubah Bijih Tambang (termasuk Iridium!) menjadi Batangan Logam siap tempa!
       </div>
       ${this.renderRecipeCards(me, smeltRecipes, 'data-artisan', '🔥 Lebur')}
     `;
@@ -2284,8 +2965,8 @@ export class AppUI {
             </div>
           </div>
           <div class="mode-tabs" style="margin-bottom:10px;">
-            <button class="mode-tab ${this.blacksmithTab === 'tools' ? 'active' : ''}" data-bstab="tools">⚒️ Upgrade Alat</button>
-            <button class="mode-tab ${this.blacksmithTab === 'house' ? 'active' : ''}" data-bstab="house">🏡 Rumah & Furnitur</button>
+            <button class="mode-tab ${this.blacksmithTab === 'tools' ? 'active' : ''}" data-bstab="tools">⚒️ Alat & Pedang</button>
+            <button class="mode-tab ${this.blacksmithTab === 'house' ? 'active' : ''}" data-bstab="house">🏡 Rumah & Hutan</button>
             <button class="mode-tab ${this.blacksmithTab === 'smelt' ? 'active' : ''}" data-bstab="smelt">🔥 Tungku</button>
           </div>
           <div class="modal-scroll">
@@ -2305,8 +2986,14 @@ export class AppUI {
     this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-upg-tool]').forEach((b) => {
       b.addEventListener('click', () => this.controller.requestUpgradeTool(b.dataset.upgTool as UpgradeableToolId));
     });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-craft-sword]').forEach((b) => {
+      b.addEventListener('click', () => this.controller.requestCraftSword(b.dataset.craftSword!));
+    });
     this.modalLayer.querySelector('#ov-upg-house')?.addEventListener('click', () => {
       this.controller.requestUpgradeHouse();
+    });
+    this.modalLayer.querySelector('#ov-unlock-forest')?.addEventListener('click', () => {
+      this.controller.requestUnlockForestManual();
     });
     this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-buy-furn]').forEach((b) => {
       b.addEventListener('click', () => this.controller.requestBuy(b.dataset.buyFurn!, 1));
@@ -2316,7 +3003,7 @@ export class AppUI {
     });
   }
 
-  // ---------- v4 Pillar 3: Buku Kita, Surat Cinta, Peliharaan & Pernikahan ----------
+  // ---------- v4/v5: Buku Kita (Surat Cinta, Kenangan, Pernikahan & Gaya/Piknik) ----------
   private renderCoupleModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
     const couple = world.couple;
     const draftPet: PetKind = this.selectedPetDraft || couple.petKind || 'cat';
@@ -2354,6 +3041,7 @@ export class AppUI {
         <span class="mini-pill green">🌾 Panen: ${world.totalHarvested || 0}</span>
         <span class="mini-pill blue">🎣 Ikan: ${world.totalFishCaught || 0}</span>
         <span class="mini-pill amber">⛏️ Tambang: ${world.totalMined || 0}</span>
+        <span class="mini-pill pink">⚔️ Monster: ${world.totalMonstersSlain || 0}</span>
         <span class="mini-pill">🐄 Ternak: ${(world.animals || []).length}</span>
         <span class="mini-pill pink">📋 Quest: ${world.completedQuestCount || 0}</span>
       </div>
@@ -2396,7 +3084,7 @@ export class AppUI {
               <div style="font-size:28px;margin-bottom:4px;">💍💐💕</div>
               <div style="font-weight:800;font-size:15px;color:var(--rose-dark);">Resmi Menikah di Our Village!</div>
               <div style="font-size:12px;color:var(--ink-muted);margin-top:4px;">
-                Dirayakan pada Hari ke-${couple.marriedDay || world.day} • Bonus permanen <b>+15⚡ Maks Energi (115⚡)</b> aktif untuk kalian berdua!
+                Dirayakan pada Hari ke-${couple.marriedDay || world.day} • Bonus permanen <b>+15⚡ Maks Energi</b> aktif untuk kalian berdua!
               </div>
             </div>`
           : `<div class="wedding-banner">
@@ -2419,6 +3107,35 @@ export class AppUI {
       }
     `;
 
+    const picnicActive = me.picnicBuffDay === world.day;
+    const renderStyleTab = () => `
+      <div style="padding:9px 11px;border-radius:9px;background:#fff4f7;border:1.5px solid var(--rose);margin-bottom:10px;font-size:12px;">
+        <b>🧺 Piknik Romantis Berdua</b> ${picnicActive ? `<span class="mini-pill green" style="margin-left:4px;">✔ Buff +15% Lari Aktif!</span>` : ''}<br/>
+        <span style="color:var(--ink-muted);">Bawa 1 makanan/buah ke selimut piknik di <b>Pantai Selatan</b> atau <b>Hutan Rahasia</b> lalu tekan <b>E</b> untuk menikmati Piknik (+15% kecepatan jalan seharian, +25⚡, +30❤️ & membuka Kostum Busana Pesta!).</span>
+      </div>
+
+      <div style="font-weight:800;font-size:13px;margin-bottom:6px;">👗 Ganti Kostum & Penampilan</div>
+      <div style="font-size:11px;color:var(--ink-muted);margin-bottom:8px;">
+        Ganti karakter kapan saja! Selesaikan tantangan Gua Tambang, Hutan Rahasia, Balai Desa, & Piknik untuk membuka 4 kostum spesial ✨
+      </div>
+      <div class="avatar-grid">
+        ${AVATARS.map((a) => {
+          const unlocked = isAvatarUnlocked(a, world);
+          const isCur = me.avatar === a.id;
+          return `
+            <button type="button" class="avatar-opt ${isCur ? 'selected' : ''} ${unlocked ? '' : 'locked'}" data-ch-av="${a.id}" title="${unlocked ? `Pakai ${this.escapeHtml(a.label)}` : `🔒 ${this.escapeHtml(a.unlockHint || 'Terkunci')}`}">
+              <img class="pixel-img" src="${resolveIcon(`assets/chars/${a.id}_face.png`)}" alt="${this.escapeHtml(a.label)}" />
+              <span>${unlocked ? '' : '🔒 '}${this.escapeHtml(a.label)}</span>
+            </button>`;
+        }).join('')}
+      </div>
+      <div style="font-size:11px;color:var(--ink-muted);line-height:1.45;">
+        ${AVATARS.filter((a) => a.unlockId)
+          .map((a) => `${isAvatarUnlocked(a, world) ? '✅' : '🔒'} <b>${this.escapeHtml(a.label)}</b>: ${this.escapeHtml(a.unlockHint || '')}`)
+          .join('<br/>')}
+      </div>
+    `;
+
     this.modalLayer.innerHTML = `
       <div class="modal-backdrop pointer-auto">
         <div class="cozy-panel modal-card">
@@ -2426,13 +3143,22 @@ export class AppUI {
             <h2>💕 Buku Kita ${couple.married ? '💍' : ''}</h2>
             <button class="cozy-btn sm" id="ov-m-close">✕</button>
           </div>
-          <div class="mode-tabs" style="margin-bottom:10px;">
-            <button class="mode-tab ${this.coupleTab === 'letters' ? 'active' : ''}" data-ctab="letters">💌 Surat (${couple.loveLetters.length})</button>
+          <div class="mode-tabs four" style="margin-bottom:10px;">
+            <button class="mode-tab ${this.coupleTab === 'letters' ? 'active' : ''}" data-ctab="letters">💌 Surat</button>
             <button class="mode-tab ${this.coupleTab === 'memories' ? 'active' : ''}" data-ctab="memories">📖 Kenangan</button>
-            <button class="mode-tab ${this.coupleTab === 'romance' ? 'active' : ''}" data-ctab="romance">🐾 & 💍 Kita</button>
+            <button class="mode-tab ${this.coupleTab === 'romance' ? 'active' : ''}" data-ctab="romance">🐾 & 💍</button>
+            <button class="mode-tab ${this.coupleTab === 'style' ? 'active' : ''}" data-ctab="style">👗 Gaya</button>
           </div>
           <div class="modal-scroll">
-            ${this.coupleTab === 'letters' ? renderLettersTab() : this.coupleTab === 'memories' ? renderMemoriesTab() : renderRomanceTab()}
+            ${
+              this.coupleTab === 'letters'
+                ? renderLettersTab()
+                : this.coupleTab === 'memories'
+                  ? renderMemoriesTab()
+                  : this.coupleTab === 'romance'
+                    ? renderRomanceTab()
+                    : renderStyleTab()
+            }
           </div>
         </div>
       </div>
@@ -2474,40 +3200,56 @@ export class AppUI {
     this.modalLayer.querySelector('#ov-do-wedding')?.addEventListener('click', () => {
       this.controller.requestCelebrateWedding();
     });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-ch-av]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.requestChangeAvatar(b.dataset.chAv!);
+      });
+    });
   }
 
-  // ---------- v4 Pillar 2: Tangga Gua Tambang (Lantai 1..5) ----------
+  // ---------- v5: Lift Gua Tambang Progresif (Lantai 1..10 + Peti Harta) ----------
   private renderMineModal(world: WorldState) {
+    const maxUnlocked = world.maxMineFloorUnlocked || 1;
+    const claimed = world.mineChestClaimedFloors || [];
     const floors = [
-      { fl: 1, title: 'Lantai 1 — Gua Permukaan', desc: 'Batu Tambang & Bijih Tembaga (mudah ditambang)', badge: '🪨 Tembaga' },
-      { fl: 2, title: 'Lantai 2 — Lorong Tembaga', desc: 'Tembaga melimpah & mulai muncul Bijih Besi', badge: '⛏️ Besi' },
-      { fl: 3, title: 'Lantai 3 — Ruang Kristal', desc: 'Bijih Besi, Permata Topaz & Kecubung berkilau', badge: '💜 Kecubung' },
-      { fl: 4, title: 'Lantai 4 — Terowongan Emas', desc: 'Bijih Besi, Bijih Emas & Permata Delima', badge: '✨ Emas' },
-      { fl: 5, title: 'Lantai 5 — Dasar Permata', desc: 'Bijih Emas melimpah, Delima & Zamrud paling langka!', badge: '💚 Zamrud' },
+      { fl: 1, title: 'Lantai 1 — Gua Permukaan', desc: 'Batu, Bijih Tembaga & Slime Hijau', badge: '🪨 Tembaga' },
+      { fl: 2, title: 'Lantai 2 — Lorong Tembaga', desc: 'Tembaga melimpah & Slime Hijau', badge: '🪨 Tembaga' },
+      { fl: 3, title: 'Lantai 3 — Ruang Besi', desc: 'Bijih Besi, Topaz & Kelelawar Biru', badge: '⛏️ Besi' },
+      { fl: 4, title: 'Lantai 4 — Gua Kristal', desc: 'Bijih Besi, Permata Kecubung & Slime Es', badge: '💜 Kecubung' },
+      { fl: 5, title: 'Lantai 5 — Ruang Harta I 🎁', desc: 'Emas, Zamrud & Peti Pedang Baja (38 DMG)!', badge: claimed.includes(5) ? '✔ Peti' : '🎁 Peti!' },
+      { fl: 6, title: 'Lantai 6 — Lorong Emas', desc: 'Bijih Emas, Delima & Slime Es', badge: '✨ Emas' },
+      { fl: 7, title: 'Lantai 7 — Gua Tengkorak', desc: 'Bijih Emas melimpah & Tengkorak Gua', badge: '💀 Emas' },
+      { fl: 8, title: 'Lantai 8 — Ruang Zamrud', desc: 'Emas, Zamrud & Tengkorak Gua', badge: '💚 Zamrud' },
+      { fl: 9, title: 'Lantai 9 — Jurang Iridium', desc: 'Bijih Iridium Langka & Roh Api!', badge: '💜 Iridium' },
+      { fl: 10, title: 'Lantai 10 — Dasar Legenda 👑', desc: 'Iridium melimpah & Peti Katana Bintang (58 DMG)!', badge: claimed.includes(10) ? '✔ Peti' : '👑 Peti!' },
     ];
 
     this.modalLayer.innerHTML = `
       <div class="modal-backdrop pointer-auto">
         <div class="cozy-panel modal-card">
           <div class="modal-header">
-            <h2>⛏️ Tangga Gua Tambang</h2>
-            <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            <h2>⛏️ Lift Gua Tambang (1–${MAX_MINE_FLOOR})</h2>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="mini-pill amber">🔓 Terbuka: Lt.${maxUnlocked}/${MAX_MINE_FLOOR}</span>
+              <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            </div>
           </div>
           <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
-            Pilih lantai tujuan (1–5). Setiap berpindah lantai, batu, bijih, dan permata baru akan muncul! (Total tertambang: <b>${world.totalMined || 0}</b>)
+            Pecahkan batu & kalahkan monster untuk menemukan <b>🪜 Tangga Turun</b> dan membuka lantai lebih dalam! (Tertambang: <b>${world.totalMined || 0}</b> • Monster: <b>${world.totalMonstersSlain || 0}</b>)
           </div>
           <div class="modal-scroll">
             ${floors
-              .map(
-                (f) => `
-                <button class="mine-floor-btn ${world.mineFloor === f.fl ? 'current' : ''}" data-mfloor="${f.fl}">
+              .map((f) => {
+                const locked = f.fl > maxUnlocked;
+                return `
+                <button class="mine-floor-btn ${world.mineFloor === f.fl ? 'current' : ''} ${locked ? 'locked' : ''}" data-mfloor="${f.fl}" ${locked ? 'disabled' : ''}>
                   <div>
-                    <div style="font-weight:800;font-size:13px;">${f.title} ${world.mineFloor === f.fl ? '📍' : ''}</div>
-                    <div style="font-size:11px;color:var(--ink-muted);">${f.desc}</div>
+                    <div style="font-weight:800;font-size:13px;">${locked ? '🔒 ' : ''}${f.title} ${world.mineFloor === f.fl ? '📍' : ''}</div>
+                    <div style="font-size:11px;color:var(--ink-muted);">${locked ? `Temukan Tangga Turun di Lantai ${maxUnlocked} untuk membuka lantai ini.` : f.desc}</div>
                   </div>
-                  <span class="mini-pill amber">${f.badge}</span>
-                </button>`
-              )
+                  <span class="mini-pill ${locked ? '' : f.fl === 5 || f.fl === 10 ? 'pink' : 'amber'}">${locked ? '🔒 Kunci' : f.badge}</span>
+                </button>`;
+              })
               .join('')}
           </div>
         </div>
@@ -2517,6 +3259,7 @@ export class AppUI {
     this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
     this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-mfloor]').forEach((b) => {
       b.addEventListener('click', () => {
+        if (b.disabled) return;
         this.controller.requestChangeMineFloor(Number(b.dataset.mfloor));
         this.openModal(null);
       });

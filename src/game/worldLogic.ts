@@ -1,43 +1,59 @@
 import {
   ANIMAL_BY_KIND,
   ARTISAN_RECIPES,
+  AVATARS,
+  BUNDLE_BY_ID,
   CALENDAR_EVENTS,
+  COMMUNITY_BUNDLES,
   COOKING_RECIPES,
   CRAFTING_RECIPES,
   CROP_BY_ID,
   FISH_BY_ID,
   FISH_LIST,
+  FRUIT_TREES,
   ITEM_BY_ID,
+  MONSTER_DEFS,
   PET_CATALOG,
   SEASONS,
+  SKILL_BY_ID,
+  SWORD_FORGE_CATALOG,
   TOOL_TIER_NAMES,
   TOOL_UPGRADE_COSTS,
   VILLAGERS,
   VILLAGER_BY_ID,
+  isAvatarUnlocked,
 } from './catalog';
 import { MAPS, TILE_SIZE, getMapDef, isInBounds, tileKey } from './maps';
 import type {
   ActionResult,
   AnimalKind,
   BeachForageState,
+  BundleRoomId,
   CalendarEventDef,
   CoupleState,
   DaySummary,
   Direction,
   FarmAnimal,
   FishDef,
+  ForestNodeState,
   InventorySlot,
+  ItemQuality,
   MapId,
+  MineMonsterState,
   MineNodeState,
+  MonsterKind,
   NpcFriendship,
   NpcScheduleStep,
   ObstacleState,
   PetKind,
   PlayerProfile,
+  PlotState,
   QuestState,
   RecipeDef,
   SeasonId,
   ShippingEntry,
+  SkillId,
+  SkillProgress,
   UpgradeableToolId,
   VillagerDef,
   WeatherId,
@@ -51,9 +67,12 @@ export const START_MINUTES = 360; // 06:00
 export const PASSOUT_MINUTES = 1560; // 02:00 next day
 export const MAX_FRIENDSHIP_POINTS = 500;
 export const MAX_ANIMALS = 8;
+export const MAX_MINE_FLOOR = 10;
 export const HOUSE_UPGRADE_COST = { gold: 800, wood: 25, stone: 15 };
+export const FOREST_MANUAL_UNLOCK_COST = 500;
 export const WEDDING_RING_PRICE = 1000;
 export const WATERING_CAP_BY_LEVEL = [20, 30, 45, 60] as const;
+export const SKILL_XP_THRESHOLDS = [0, 80, 200, 380, 620, 950, 1380, 1920, 2600, 3450] as const;
 
 interface DailyOrderTemplate {
   giverNpcId: string;
@@ -193,12 +212,100 @@ export function getCalendarEvent(day: number): CalendarEventDef | null {
   return CALENDAR_EVENTS.find((e) => e.day === cday) || null;
 }
 
-export function getVillagerScheduleTarget(villager: VillagerDef, minutes: number): NpcScheduleStep {
+export function getVillagerScheduleTarget(
+  villager: VillagerDef,
+  minutes: number,
+  world?: Pick<WorldState, 'forestUnlocked'> | null
+): NpcScheduleStep {
   let chosen = villager.schedule[0];
+  let fallback = villager.schedule[0];
   for (const step of villager.schedule) {
-    if (minutes >= step.time) chosen = step;
+    if (minutes >= step.time) {
+      chosen = step;
+      if (step.map !== 'forest') fallback = step;
+    }
+  }
+  if (chosen.map === 'forest' && world && !world.forestUnlocked) {
+    return fallback;
   }
   return chosen;
+}
+
+export function createDefaultSkills(): Record<SkillId, SkillProgress> {
+  return {
+    farming: { xp: 0, level: 1 },
+    mining: { xp: 0, level: 1 },
+    fishing: { xp: 0, level: 1 },
+    foraging: { xp: 0, level: 1 },
+    combat: { xp: 0, level: 1 },
+  };
+}
+
+export function getSkillLevel(player: PlayerProfile | null | undefined, skill: SkillId): number {
+  return player?.skills?.[skill]?.level || 1;
+}
+
+export function getXpForNextLevel(level: number): number | null {
+  if (level >= SKILL_XP_THRESHOLDS.length) return null;
+  return SKILL_XP_THRESHOLDS[level];
+}
+
+export function addSkillXp(player: PlayerProfile, skill: SkillId, amount: number): string | null {
+  if (amount <= 0) return null;
+  if (!player.skills) player.skills = createDefaultSkills();
+  if (!player.skills[skill]) player.skills[skill] = { xp: 0, level: 1 };
+  const st = player.skills[skill];
+  st.xp += amount;
+  let newLv = st.level;
+  while (newLv < SKILL_XP_THRESHOLDS.length && st.xp >= SKILL_XP_THRESHOLDS[newLv]) {
+    newLv++;
+  }
+  if (newLv > st.level) {
+    st.level = newLv;
+    if (skill === 'combat') {
+      player.maxHp = 100 + (newLv - 1) * 10;
+      player.hp = player.maxHp;
+    }
+    const def = SKILL_BY_ID[skill];
+    const milestone = def?.milestones.find((m) => m.level === newLv);
+    return `🎓 Naik Level! ${def?.icon || '⭐'} ${def?.name || skill} Lv.${newLv}${milestone ? ` — ${milestone.perk}!` : '!'}`;
+  }
+  return null;
+}
+
+export function getQualityMultiplier(quality?: ItemQuality): number {
+  if (quality === 2) return 1.5;
+  if (quality === 1) return 1.25;
+  return 1;
+}
+
+export function getQualityLabel(quality?: ItemQuality): string {
+  if (quality === 2) return ' 🌟';
+  if (quality === 1) return ' ⭐';
+  return '';
+}
+
+export function getItemSellPrice(itemId: string, quality: ItemQuality = 0): number {
+  const base = ITEM_BY_ID[itemId]?.sellPrice || 0;
+  return Math.round(base * getQualityMultiplier(quality));
+}
+
+export function rollItemQuality(skillLevel: number, fertilized = false, rng = Math.random): ItemQuality {
+  const goldChance = Math.min(0.35, Math.max(0, skillLevel - 2) * 0.04 + (fertilized ? 0.15 : 0.02));
+  const silverChance = Math.min(0.45, Math.max(0, skillLevel - 1) * 0.05 + (fertilized ? 0.25 : 0.06));
+  const r = rng();
+  if (r < goldChance) return 2;
+  if (r < goldChance + silverChance) return 1;
+  return 0;
+}
+
+export function createInitialBundles(): Record<BundleRoomId, string[]> {
+  return {
+    farm_bundle: [],
+    mine_bundle: [],
+    fish_bundle: [],
+    love_bundle: [],
+  };
 }
 
 export function createInitialFriendships(): Record<string, NpcFriendship> {
@@ -321,6 +428,7 @@ export function createStarterInventory(): (InventorySlot | null)[] {
   inv[6] = { itemId: 'seed_lobak', qty: 6 };
   inv[7] = { itemId: 'seed_tulip', qty: 2 };
   inv[8] = { itemId: 'snack_tea', qty: 2 };
+  inv[9] = { itemId: 'sword_wood', qty: 1 };
   return inv;
 }
 
@@ -437,7 +545,7 @@ export function getFestivalInfo(day: number): FestivalInfo {
 }
 
 export function generateMineNodes(floor: number, rng = Math.random): Record<string, MineNodeState> {
-  const safeFloor = Math.max(1, Math.min(5, Math.floor(floor)));
+  const safeFloor = Math.max(1, Math.min(MAX_MINE_FLOOR, Math.floor(floor)));
   const nodes: Record<string, MineNodeState> = {};
   const mine = MAPS.mine;
 
@@ -445,71 +553,174 @@ export function generateMineNodes(floor: number, rng = Math.random): Record<stri
   for (let y = 3; y <= mine.height - 4; y++) {
     for (let x = 2; x <= mine.width - 3; x++) {
       if (mine.solid[y]?.[x]) continue;
-      // Keep ladder landing (8..12, 2..4) and south entrance (8..11, 11..14) clear
-      if (x >= 8 && x <= 12 && y <= 4) continue;
+      // Keep ladder landing (8..12, 2..4), Floor 5/10 treasure spot (10, 5), and south entrance (8..11, 11..14) clear
+      if (x >= 8 && x <= 12 && y <= 5) continue;
       if (x >= 8 && x <= 11 && y >= 11) continue;
       candidates.push([x, y]);
     }
   }
 
-  // Deterministic Fisher-Yates shuffle using rng
   for (let i = candidates.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
   }
 
-  const count = Math.min(candidates.length, 15 + safeFloor);
+  const count = Math.min(candidates.length, 15 + Math.min(8, safeFloor));
 
   const rollNode = (): MineNodeState => {
     const r = rng();
-    if (safeFloor === 1) {
-      if (r < 0.5) return { kind: 'rock', hp: 2 };
-      if (r < 0.94) return { kind: 'copper', hp: 3 };
-      return { kind: 'gem', hp: 4, gemId: 'gem_topaz' };
+    if (safeFloor <= 2) {
+      if (r < 0.45) return { kind: 'rock', hp: 2 };
+      if (r < 0.92) return { kind: 'copper', hp: 3 };
+      return { kind: 'gem', hp: 4, gemId: safeFloor === 1 ? 'gem_topaz' : rng() < 0.5 ? 'gem_topaz' : 'gem_amethyst' };
     }
-    if (safeFloor === 2) {
-      if (r < 0.3) return { kind: 'rock', hp: 2 };
-      if (r < 0.68) return { kind: 'copper', hp: 3 };
-      if (r < 0.92) return { kind: 'iron', hp: 4 };
+    if (safeFloor <= 4) {
+      if (r < 0.28) return { kind: 'rock', hp: 2 };
+      if (r < 0.52) return { kind: 'copper', hp: 3 };
+      if (r < 0.88) return { kind: 'iron', hp: 4 };
       return { kind: 'gem', hp: 4, gemId: rng() < 0.5 ? 'gem_topaz' : 'gem_amethyst' };
     }
-    if (safeFloor === 3) {
-      if (r < 0.2) return { kind: 'rock', hp: 2 };
-      if (r < 0.42) return { kind: 'copper', hp: 3 };
-      if (r < 0.8) return { kind: 'iron', hp: 4 };
-      if (r < 0.88) return { kind: 'gold', hp: 5 };
-      return { kind: 'gem', hp: 4, gemId: rng() < 0.45 ? 'gem_topaz' : 'gem_amethyst' };
+    if (safeFloor <= 7) {
+      if (r < 0.2) return { kind: 'rock', hp: 3 };
+      if (r < 0.55) return { kind: 'iron', hp: 4 };
+      if (r < 0.85) return { kind: 'gold', hp: 5 };
+      return { kind: 'gem', hp: 5, gemId: rng() < 0.5 ? 'gem_amethyst' : 'gem_ruby' };
     }
-    if (safeFloor === 4) {
+    if (safeFloor === 8) {
       if (r < 0.15) return { kind: 'rock', hp: 3 };
-      if (r < 0.5) return { kind: 'iron', hp: 4 };
-      if (r < 0.84) return { kind: 'gold', hp: 5 };
-      return { kind: 'gem', hp: 5, gemId: rng() < 0.45 ? 'gem_amethyst' : 'gem_ruby' };
+      if (r < 0.4) return { kind: 'iron', hp: 4 };
+      if (r < 0.78) return { kind: 'gold', hp: 5 };
+      return { kind: 'gem', hp: 5, gemId: rng() < 0.5 ? 'gem_ruby' : 'gem_emerald' };
     }
-    // Floor 5
-    if (r < 0.1) return { kind: 'rock', hp: 3 };
-    if (r < 0.35) return { kind: 'iron', hp: 4 };
-    if (r < 0.78) return { kind: 'gold', hp: 5 };
+    // Floors 9–10: Gold + Rare Iridium Ore + Emerald/Ruby!
+    if (r < 0.12) return { kind: 'rock', hp: 3 };
+    if (r < 0.48) return { kind: 'gold', hp: 5 };
+    if (r < 0.8) return { kind: 'iridium', hp: 6 };
     return { kind: 'gem', hp: 5, gemId: rng() < 0.5 ? 'gem_ruby' : 'gem_emerald' };
   };
 
-  // Guarantee floor signature nodes first so every floor always rewards exploration
   const guaranteed: MineNodeState[] =
     safeFloor === 1
       ? [{ kind: 'copper', hp: 3 }, { kind: 'copper', hp: 3 }]
       : safeFloor === 2
-        ? [{ kind: 'copper', hp: 3 }, { kind: 'iron', hp: 4 }, { kind: 'iron', hp: 4 }]
-        : safeFloor === 3
+        ? [{ kind: 'copper', hp: 3 }, { kind: 'copper', hp: 3 }, { kind: 'gem', hp: 4, gemId: 'gem_topaz' }]
+        : safeFloor <= 4
           ? [{ kind: 'iron', hp: 4 }, { kind: 'iron', hp: 4 }, { kind: 'gem', hp: 4, gemId: 'gem_amethyst' }]
-          : safeFloor === 4
-            ? [{ kind: 'gold', hp: 5 }, { kind: 'gold', hp: 5 }, { kind: 'gem', hp: 5, gemId: 'gem_ruby' }]
-            : [{ kind: 'gold', hp: 5 }, { kind: 'gold', hp: 5 }, { kind: 'gem', hp: 5, gemId: 'gem_emerald' }];
+          : safeFloor === 5
+            ? [{ kind: 'gold', hp: 5 }, { kind: 'gold', hp: 5 }, { kind: 'gem', hp: 5, gemId: 'gem_emerald' }]
+            : safeFloor <= 8
+              ? [{ kind: 'gold', hp: 5 }, { kind: 'gold', hp: 5 }, { kind: 'gem', hp: 5, gemId: 'gem_ruby' }]
+              : [{ kind: 'iridium', hp: 6 }, { kind: 'iridium', hp: 6 }, { kind: 'gem', hp: 5, gemId: 'gem_emerald' }];
 
   for (let i = 0; i < count; i++) {
     const [tx, ty] = candidates[i];
     nodes[tileKey(tx, ty)] = i < guaranteed.length ? guaranteed[i] : rollNode();
   }
   return nodes;
+}
+
+export function pickMineStairKey(nodes: Record<string, MineNodeState>, rng = Math.random): string | null {
+  const keys = Object.keys(nodes);
+  if (keys.length === 0) return null;
+  const rockKeys = keys.filter((k) => nodes[k].kind === 'rock');
+  const pool = rockKeys.length > 0 ? rockKeys : keys;
+  return pool[Math.floor(rng() * pool.length)];
+}
+
+export function generateMineMonsters(
+  floor: number,
+  nodes: Record<string, MineNodeState>,
+  rng = Math.random
+): MineMonsterState[] {
+  const safeFloor = Math.max(1, Math.min(MAX_MINE_FLOOR, Math.floor(floor)));
+  const mine = MAPS.mine;
+  const eligible = (Object.keys(MONSTER_DEFS) as MonsterKind[]).filter(
+    (k) => safeFloor >= MONSTER_DEFS[k].minFloor && safeFloor <= MONSTER_DEFS[k].maxFloor
+  );
+  const pool: MonsterKind[] = eligible.length > 0 ? eligible : ['slime'];
+
+  const spots: [number, number][] = [];
+  for (let y = 4; y <= mine.height - 4; y++) {
+    for (let x = 2; x <= mine.width - 3; x++) {
+      if (mine.solid[y]?.[x] || nodes[tileKey(x, y)]) continue;
+      if (x >= 7 && x <= 12 && y <= 6) continue; // safe spawn zone near ladder
+      if (x >= 7 && x <= 12 && y >= 10) continue; // safe south entrance
+      spots.push([x, y]);
+    }
+  }
+  for (let i = spots.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [spots[i], spots[j]] = [spots[j], spots[i]];
+  }
+
+  const count = Math.min(spots.length, 2 + Math.floor(safeFloor / 2));
+  const list: MineMonsterState[] = [];
+  for (let i = 0; i < count; i++) {
+    const [tx, ty] = spots[i];
+    const kind = pool[Math.floor(rng() * pool.length)];
+    const def = MONSTER_DEFS[kind];
+    list.push({
+      id: `mon_${safeFloor}_${i}_${Math.floor(rng() * 9999)}`,
+      kind,
+      x: tx * TILE_SIZE + TILE_SIZE / 2,
+      y: ty * TILE_SIZE + TILE_SIZE / 2,
+      hp: def.hp,
+      maxHp: def.hp,
+      speed: def.speed,
+      damage: def.damage,
+      dropId: def.dropId,
+    });
+  }
+  return list;
+}
+
+export function generateForestNodes(): Record<string, ForestNodeState> {
+  // 5 daily regenerating Hardwood Stumps in Secret Forest clearings
+  const spots: [number, number][] = [
+    [5, 6],
+    [8, 7],
+    [6, 10],
+    [18, 13],
+    [19, 16],
+  ];
+  const nodes: Record<string, ForestNodeState> = {};
+  for (const [tx, ty] of spots) {
+    nodes[tileKey(tx, ty)] = { kind: 'hardwood_stump', hp: 4 };
+  }
+  return nodes;
+}
+
+export function generateForestForage(rng = Math.random): Record<string, BeachForageState> {
+  const forest = MAPS.forest;
+  const candidates: [number, number][] = [];
+  const stumpKeys = new Set(Object.keys(generateForestNodes()));
+  for (let y = 3; y <= forest.height - 4; y++) {
+    for (let x = 3; x <= forest.width - 4; x++) {
+      const k = tileKey(x, y);
+      if (forest.solid[y]?.[x] || forest.onsen?.[y]?.[x] || stumpKeys.has(k)) continue;
+      if (x >= 12 && x <= 14 && y >= 15) continue; // entry trail
+      if (x >= 5 && x <= 6 && y >= 13 && y <= 14) continue; // picnic blanket
+      if (x >= 15 && x <= 22 && y >= 4 && y <= 9) continue; // onsen area
+      candidates.push([x, y]);
+    }
+  }
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+  const forage: Record<string, BeachForageState> = {};
+  const guaranteed = ['mushroom_red', 'mushroom_morel', 'wild_berry'];
+  const count = Math.min(candidates.length, 5);
+  for (let i = 0; i < count; i++) {
+    const [tx, ty] = candidates[i];
+    let itemId = guaranteed[i];
+    if (!itemId) {
+      const r = rng();
+      itemId = r < 0.4 ? 'mushroom_red' : r < 0.65 ? 'mushroom_morel' : 'wild_berry';
+    }
+    forage[tileKey(tx, ty)] = { itemId };
+  }
+  return forage;
 }
 
 export function generateBeachForage(rng = Math.random): Record<string, BeachForageState> {
@@ -555,11 +766,14 @@ export function createPlayer(id: string, name: string, avatar: string, slotOffse
     moving: false,
     energy: 100,
     maxEnergy: 100,
+    hp: 100,
+    maxHp: 100,
     waterLevel: 20,
     maxWater: 20,
     selectedSlot: 0,
     inventory: createStarterInventory(),
     toolLevels: createDefaultToolLevels(),
+    skills: createDefaultSkills(),
     inBed: false,
   };
 }
@@ -600,8 +814,12 @@ export function createInitialWorld(hostId: string, hostName: string, hostAvatar:
     };
   }
 
+  const mineNodes = generateMineNodes(1);
+  const mineStairKey = pickMineStairKey(mineNodes);
+  const mineMonsters = generateMineMonsters(1, mineNodes);
+
   return {
-    version: 4,
+    version: 5,
     villageName: 'Our Village',
     day: 1,
     year: 1,
@@ -611,13 +829,27 @@ export function createInitialWorld(hostId: string, hostName: string, hostAvatar:
     minutes: START_MINUTES,
     gold: 350,
     plots,
+    greenhousePlots: {},
+    fruitTrees: {},
     obstacles,
     placedObjects: {},
     chests: {},
     animals: [],
     mineFloor: 1,
-    mineNodes: generateMineNodes(1),
+    maxMineFloorUnlocked: 1,
+    mineNodes,
+    mineStairKey,
+    mineStairRevealed: false,
+    mineMonsters,
+    mineChestClaimedFloors: [],
     beachForage: generateBeachForage(),
+    forestNodes: generateForestNodes(),
+    forestForage: generateForestForage(),
+    greenhouseUnlocked: false,
+    forestUnlocked: false,
+    fruitTreesUnlocked: false,
+    picnicGazeboUnlocked: false,
+    bundles: createInitialBundles(),
     houseLevel: 1,
     houseFurniture: {},
     couple: createInitialCoupleState(),
@@ -630,6 +862,7 @@ export function createInitialWorld(hostId: string, hostName: string, hostAvatar:
     totalShipped: 0,
     totalFishCaught: 0,
     totalMined: 0,
+    totalMonstersSlain: 0,
     metNpcIds: [],
     daySummary: null,
     players: {
@@ -644,14 +877,40 @@ export function migrateWorldState(world: WorldState): WorldState {
   if (!SEASONS.includes(world.season)) world.season = sy.season;
   if (!world.weather) world.weather = 'cerah';
   if (!world.tomorrowWeather) world.tomorrowWeather = rollWeatherForSeason(world.season);
+  if (!world.greenhousePlots) world.greenhousePlots = {};
+  if (!world.fruitTrees) world.fruitTrees = {};
   if (!world.placedObjects) world.placedObjects = {};
   if (!world.chests) world.chests = {};
   if (!Array.isArray(world.animals)) world.animals = [];
-  if (typeof world.mineFloor !== 'number' || world.mineFloor < 1 || world.mineFloor > 5) world.mineFloor = 1;
+  if (typeof world.mineFloor !== 'number' || world.mineFloor < 1 || world.mineFloor > MAX_MINE_FLOOR) world.mineFloor = 1;
+  if (typeof world.maxMineFloorUnlocked !== 'number' || world.maxMineFloorUnlocked < world.mineFloor) {
+    world.maxMineFloorUnlocked = Math.max(1, world.mineFloor);
+  }
   if (!world.mineNodes || Object.keys(world.mineNodes).length === 0) {
     world.mineNodes = generateMineNodes(world.mineFloor);
   }
+  if (world.mineStairKey === undefined) {
+    world.mineStairKey = pickMineStairKey(world.mineNodes);
+  }
+  if (typeof world.mineStairRevealed !== 'boolean') world.mineStairRevealed = false;
+  if (!Array.isArray(world.mineMonsters)) {
+    world.mineMonsters = generateMineMonsters(world.mineFloor, world.mineNodes);
+  }
+  if (!Array.isArray(world.mineChestClaimedFloors)) world.mineChestClaimedFloors = [];
   if (!world.beachForage) world.beachForage = generateBeachForage();
+  if (!world.forestNodes) world.forestNodes = generateForestNodes();
+  if (!world.forestForage) world.forestForage = generateForestForage();
+  if (typeof world.greenhouseUnlocked !== 'boolean') world.greenhouseUnlocked = false;
+  if (typeof world.forestUnlocked !== 'boolean') world.forestUnlocked = false;
+  if (typeof world.fruitTreesUnlocked !== 'boolean') world.fruitTreesUnlocked = false;
+  if (typeof world.picnicGazeboUnlocked !== 'boolean') world.picnicGazeboUnlocked = false;
+  if (!world.bundles) {
+    world.bundles = createInitialBundles();
+  } else {
+    for (const b of COMMUNITY_BUNDLES) {
+      if (!Array.isArray(world.bundles[b.id])) world.bundles[b.id] = [];
+    }
+  }
   if (world.houseLevel !== 1 && world.houseLevel !== 2) world.houseLevel = 1;
   if (!world.houseFurniture) world.houseFurniture = {};
   if (!world.couple) {
@@ -667,6 +926,7 @@ export function migrateWorldState(world: WorldState): WorldState {
   }
   if (typeof world.totalFishCaught !== 'number') world.totalFishCaught = 0;
   if (typeof world.totalMined !== 'number') world.totalMined = 0;
+  if (typeof world.totalMonstersSlain !== 'number') world.totalMonstersSlain = 0;
 
   if (!world.friendships) {
     world.friendships = createInitialFriendships();
@@ -694,10 +954,14 @@ export function migrateWorldState(world: WorldState): WorldState {
     world.quests.push(createStarterStoryQuests()[2]);
   }
 
-  // Ensure every player from older saves gets fishing_rod, toolLevels, and married energy bonus
+  // Ensure every player from older saves gets fishing_rod, sword_wood, skills, HP, toolLevels & maxEnergy bonuses
   for (const p of Object.values(world.players || {})) {
     if (countItem(p, 'fishing_rod') === 0) {
       addItem(p, 'fishing_rod', 1);
+    }
+    const hasAnySword = p.inventory.some((s) => s && ITEM_BY_ID[s.itemId]?.category === 'weapon');
+    if (!hasAnySword) {
+      addItem(p, 'sword_wood', 1);
     }
     if (!p.toolLevels) {
       p.toolLevels = createDefaultToolLevels();
@@ -706,13 +970,24 @@ export function migrateWorldState(world: WorldState): WorldState {
         if (typeof p.toolLevels[k] !== 'number') p.toolLevels[k] = 0;
       }
     }
+    if (!p.skills) {
+      p.skills = createDefaultSkills();
+    } else {
+      for (const sk of ['farming', 'mining', 'fishing', 'foraging', 'combat'] as SkillId[]) {
+        if (!p.skills[sk]) p.skills[sk] = { xp: 0, level: 1 };
+      }
+    }
+    const combatLv = getSkillLevel(p, 'combat');
+    const desiredMaxHp = 100 + (combatLv - 1) * 10;
+    if (typeof p.maxHp !== 'number' || p.maxHp < desiredMaxHp) p.maxHp = desiredMaxHp;
+    if (typeof p.hp !== 'number' || p.hp <= 0) p.hp = p.maxHp;
     const desiredMaxWater = WATERING_CAP_BY_LEVEL[Math.min(3, Math.max(0, p.toolLevels.watering_can))];
     if (p.maxWater < desiredMaxWater) p.maxWater = desiredMaxWater;
-    const desiredMaxEnergy = world.couple.married ? 115 : 100;
+    const desiredMaxEnergy = 100 + (world.couple.married ? 15 : 0) + (world.picnicGazeboUnlocked ? 10 : 0);
     if (p.maxEnergy < desiredMaxEnergy) p.maxEnergy = desiredMaxEnergy;
   }
 
-  world.version = 4;
+  world.version = 5;
   return world;
 }
 
@@ -722,25 +997,36 @@ export function ensurePlayerInWorld(world: WorldState, id: string, name: string,
     existing.name = name.trim() || existing.name;
     existing.avatar = avatar || existing.avatar;
     if (countItem(existing, 'fishing_rod') === 0) addItem(existing, 'fishing_rod', 1);
+    if (!existing.inventory.some((s) => s && ITEM_BY_ID[s.itemId]?.category === 'weapon')) {
+      addItem(existing, 'sword_wood', 1);
+    }
     if (!existing.toolLevels) existing.toolLevels = createDefaultToolLevels();
+    if (!existing.skills) existing.skills = createDefaultSkills();
+    if (typeof existing.maxHp !== 'number') existing.maxHp = 100;
+    if (typeof existing.hp !== 'number') existing.hp = existing.maxHp;
     return existing;
   }
   const offset = Object.keys(world.players).length % 2 === 0 ? 0 : 1;
   const p = createPlayer(id, name, avatar, offset);
-  if (world.couple?.married) {
-    p.maxEnergy = 115;
-    p.energy = 115;
-  }
+  const desiredMaxEnergy = 100 + (world.couple?.married ? 15 : 0) + (world.picnicGazeboUnlocked ? 10 : 0);
+  p.maxEnergy = desiredMaxEnergy;
+  p.energy = desiredMaxEnergy;
   world.players[id] = p;
   return p;
 }
 
-export function addItemToSlots(slots: (InventorySlot | null)[], itemId: string, qty: number): boolean {
+export function addItemToSlots(
+  slots: (InventorySlot | null)[],
+  itemId: string,
+  qty: number,
+  quality: ItemQuality = 0
+): boolean {
   const def = ITEM_BY_ID[itemId];
   if (!def || qty <= 0) return false;
+  const q: ItemQuality = quality || 0;
   if (def.stackable) {
     for (const slot of slots) {
-      if (slot && slot.itemId === itemId) {
+      if (slot && slot.itemId === itemId && (slot.quality || 0) === q) {
         slot.qty += qty;
         return true;
       }
@@ -748,15 +1034,15 @@ export function addItemToSlots(slots: (InventorySlot | null)[], itemId: string, 
   }
   for (let i = 0; i < slots.length; i++) {
     if (slots[i] === null) {
-      slots[i] = { itemId, qty };
+      slots[i] = q > 0 ? { itemId, qty, quality: q } : { itemId, qty };
       return true;
     }
   }
   return false;
 }
 
-export function addItem(player: PlayerProfile, itemId: string, qty: number): boolean {
-  return addItemToSlots(player.inventory, itemId, qty);
+export function addItem(player: PlayerProfile, itemId: string, qty: number, quality: ItemQuality = 0): boolean {
+  return addItemToSlots(player.inventory, itemId, qty, quality);
 }
 
 export function removeItemFromSlots(slots: (InventorySlot | null)[], slotIndex: number, qty: number): boolean {
@@ -782,21 +1068,60 @@ export function countItem(player: PlayerProfile, itemId: string): number {
   return player.inventory.reduce((acc, s) => (s && s.itemId === itemId ? acc + s.qty : acc), 0);
 }
 
-export function removeItemById(player: PlayerProfile, itemId: string, qty: number): boolean {
-  if (countItem(player, itemId) < qty) return false;
+export function countItemWithMinQuality(
+  player: PlayerProfile,
+  acceptedIds: string[],
+  minQuality: ItemQuality = 0
+): number {
+  const set = new Set(acceptedIds);
+  return player.inventory.reduce((acc, s) => {
+    if (!s || !set.has(s.itemId)) return acc;
+    return (s.quality || 0) >= minQuality ? acc + s.qty : acc;
+  }, 0);
+}
+
+export function removeItemsWithMinQuality(
+  player: PlayerProfile,
+  acceptedIds: string[],
+  qty: number,
+  minQuality: ItemQuality = 0
+): boolean {
+  if (countItemWithMinQuality(player, acceptedIds, minQuality) < qty) return false;
+  const set = new Set(acceptedIds);
+  // Consume lowest qualifying quality first so player preserves higher-star items!
   let remaining = qty;
-  for (let i = 0; i < player.inventory.length && remaining > 0; i++) {
-    const slot = player.inventory[i];
-    if (!slot) continue;
-    const match =
-      itemId === 'ANY_FISH'
-        ? ITEM_BY_ID[slot.itemId]?.category === 'fish'
-        : slot.itemId === itemId;
-    if (match) {
+  for (const targetQ of [0, 1, 2] as ItemQuality[]) {
+    if (targetQ < minQuality) continue;
+    for (let i = 0; i < player.inventory.length && remaining > 0; i++) {
+      const slot = player.inventory[i];
+      if (!slot || !set.has(slot.itemId) || (slot.quality || 0) !== targetQ) continue;
       const take = Math.min(slot.qty, remaining);
       slot.qty -= take;
       remaining -= take;
       if (slot.qty <= 0) player.inventory[i] = null;
+    }
+  }
+  return true;
+}
+
+export function removeItemById(player: PlayerProfile, itemId: string, qty: number): boolean {
+  if (countItem(player, itemId) < qty) return false;
+  let remaining = qty;
+  // Consume lower quality first when crafting/cooking/questing
+  for (const targetQ of [0, 1, 2] as ItemQuality[]) {
+    for (let i = 0; i < player.inventory.length && remaining > 0; i++) {
+      const slot = player.inventory[i];
+      if (!slot || (slot.quality || 0) !== targetQ) continue;
+      const match =
+        itemId === 'ANY_FISH'
+          ? ITEM_BY_ID[slot.itemId]?.category === 'fish'
+          : slot.itemId === itemId;
+      if (match) {
+        const take = Math.min(slot.qty, remaining);
+        slot.qty -= take;
+        remaining -= take;
+        if (slot.qty <= 0) player.inventory[i] = null;
+      }
     }
   }
   return true;
@@ -814,11 +1139,16 @@ export function isObstacleSolid(world: WorldState, mapId: MapId, tx: number, ty:
   if (mapId === 'farm') {
     const obs = world.obstacles[k];
     if (obs && obs.kind !== 'weed') return true;
-    if (world.placedObjects?.[k]) return true;
+    const placed = world.placedObjects?.[k];
+    if (placed && placed.kind !== 'path_stone') return true;
+    if (world.fruitTrees?.[k]) return true;
     return false;
   }
   if (mapId === 'mine') {
     return Boolean(world.mineNodes?.[k]);
+  }
+  if (mapId === 'forest') {
+    return Boolean(world.forestNodes?.[k]);
   }
   if (mapId === 'house') {
     const furn = world.houseFurniture?.[k];
@@ -899,23 +1229,34 @@ export function pickFishForWorld(
   return pool[0];
 }
 
-export function catchFish(world: WorldState, playerId: string, fishId: string): ActionResult {
+export function catchFish(
+  world: WorldState,
+  playerId: string,
+  fishId: string,
+  usedBait = false,
+  rng = Math.random
+): ActionResult {
   const player = world.players[playerId];
   const fish = FISH_BY_ID[fishId];
   if (!player || !fish) return { ok: false };
   migrateWorldState(world);
-  if (!addItem(player, fish.id, 1)) {
+  const fishLv = getSkillLevel(player, 'fishing');
+  const quality = rollItemQuality(fishLv + (usedBait ? 2 : 0), usedBait, rng);
+  if (!addItem(player, fish.id, 1, quality)) {
     return { ok: false, message: 'Tas penuh! Ikan sempat lepas kembali ke air 🐟', sfx: 'ui_no' };
   }
+  const xpGain = 16 + fish.difficulty * 9;
+  const lvUp = addSkillXp(player, 'fishing', xpGain);
   world.totalFishCaught = (world.totalFishCaught || 0) + 1;
   addMemory(world, 'first_fish', '🎣', 'Menangkap Ikan Pertama Berdua');
   if (fish.location === 'ocean') {
     addMemory(world, 'first_ocean_fish', '🦑', 'Memancing Ikan Laut di Pantai Selatan');
   }
   syncStoryQuestProgress(world);
+  const qTag = getQualityLabel(quality);
   return {
     ok: true,
-    message: `🎣 Berhasil memancing ${fish.name}! ✨`,
+    message: lvUp || `🎣 Berhasil memancing ${fish.name}${qTag}! (+${xpGain} XP) ✨`,
     sfx: 'catch',
     effect: { kind: 'sparkle', map: player.map, tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE) },
     worldChanged: true,
@@ -923,7 +1264,13 @@ export function catchFish(world: WorldState, playerId: string, fishId: string): 
 }
 
 // ---------- Cooking, Crafting & Artisan Machines ----------
+export function hasRecipeSkill(player: PlayerProfile, recipe: RecipeDef): boolean {
+  if (!recipe.reqSkill || !recipe.reqLevel) return true;
+  return getSkillLevel(player, recipe.reqSkill) >= recipe.reqLevel;
+}
+
 export function canMakeRecipe(player: PlayerProfile, recipe: RecipeDef): boolean {
+  if (!hasRecipeSkill(player, recipe)) return false;
   const needed = new Map<string, number>();
   for (const ing of recipe.ingredients) {
     needed.set(ing.itemId, (needed.get(ing.itemId) || 0) + ing.qty);
@@ -949,6 +1296,15 @@ function executeRecipe(
 ): ActionResult {
   const player = world.players[playerId];
   if (!player || !recipe) return { ok: false };
+  migrateWorldState(world);
+  if (!hasRecipeSkill(player, recipe) && recipe.reqSkill && recipe.reqLevel) {
+    const sk = SKILL_BY_ID[recipe.reqSkill];
+    return {
+      ok: false,
+      message: `🔒 Resep terkunci! Tingkatkan ${sk?.icon || ''} ${sk?.name || recipe.reqSkill} ke Lv.${recipe.reqLevel} dulu.`,
+      sfx: 'ui_no',
+    };
+  }
   if (!canMakeRecipe(player, recipe)) {
     return { ok: false, message: 'Bahan di tasmu belum cukup!', sfx: 'ui_no' };
   }
@@ -968,7 +1324,13 @@ function executeRecipe(
   }
 
   const isSmelt = kind === 'artisan' && recipe.id.startsWith('smelt_');
-  const message =
+  const lvUp = isSmelt
+    ? addSkillXp(player, 'mining', 12)
+    : kind === 'artisan'
+      ? addSkillXp(player, 'farming', 10)
+      : null;
+
+  const baseMessage =
     kind === 'cook'
       ? `🍳 Memasak ${outDef.name} berhasil! Harum sekali~`
       : kind === 'artisan'
@@ -979,7 +1341,7 @@ function executeRecipe(
 
   return {
     ok: true,
-    message,
+    message: lvUp || baseMessage,
     sfx: kind === 'cook' || (kind === 'artisan' && !isSmelt) ? 'cook' : 'craft',
     worldChanged: true,
   };
@@ -1058,7 +1420,7 @@ export function buyAnimal(world: WorldState, playerId: string, kind: AnimalKind,
   };
 }
 
-export function petAnimal(world: WorldState, playerId: string, animalId: string): ActionResult {
+export function petAnimal(world: WorldState, playerId: string, animalId: string, rng = Math.random): ActionResult {
   const player = world.players[playerId];
   if (!player) return { ok: false };
   migrateWorldState(world);
@@ -1068,21 +1430,25 @@ export function petAnimal(world: WorldState, playerId: string, animalId: string)
   const def = ANIMAL_BY_KIND[animal.kind];
 
   let collectedMsg = '';
+  let lvUp: string | null = null;
   if (animal.productReady && def) {
     const prodDef = ITEM_BY_ID[def.productId];
-    if (!addItem(player, def.productId, 1)) {
+    const q = rollItemQuality(getSkillLevel(player, 'farming') + Math.floor(animal.hearts / 2), false, rng);
+    if (!addItem(player, def.productId, 1, q)) {
       return { ok: false, message: `Tas penuh! Kosongkan dulu untuk mengambil ${prodDef?.name || 'hasil ternak'}.`, sfx: 'ui_no' };
     }
     animal.productReady = false;
-    collectedMsg = ` & memanen 1× ${prodDef?.name || 'hasil ternak'}`;
+    lvUp = addSkillXp(player, 'farming', 12);
+    collectedMsg = ` & memanen 1× ${prodDef?.name || 'hasil ternak'}${getQualityLabel(q)}`;
   }
 
   if (!animal.pettedToday) {
     animal.pettedToday = true;
     animal.hearts = Math.min(5, animal.hearts + 1);
+    const petLvUp = addSkillXp(player, 'farming', 5);
     return {
       ok: true,
-      message: `💕 Mengelus ${animal.name}${collectedMsg}! (${animal.hearts}/5 ❤️)`,
+      message: lvUp || petLvUp || `💕 Mengelus ${animal.name}${collectedMsg}! (${animal.hearts}/5 ❤️)`,
       sfx: collectedMsg ? 'harvest' : 'emote',
       effect: { kind: collectedMsg ? 'sparkle' : 'heart', map: 'farm', tx: animal.tx, ty: animal.ty },
       worldChanged: true,
@@ -1092,7 +1458,7 @@ export function petAnimal(world: WorldState, playerId: string, animalId: string)
   if (collectedMsg) {
     return {
       ok: true,
-      message: `✨ Memanen ${ITEM_BY_ID[def.productId]?.name} dari ${animal.name}!`,
+      message: lvUp || `✨ Memanen ${ITEM_BY_ID[def.productId]?.name} dari ${animal.name}!`,
       sfx: 'harvest',
       effect: { kind: 'sparkle', map: 'farm', tx: animal.tx, ty: animal.ty },
       worldChanged: true,
@@ -1108,12 +1474,30 @@ export function petAnimal(world: WorldState, playerId: string, animalId: string)
   };
 }
 
-// ---------- Pillar 2: Gua Tambang & Bengkel Kang Joko ----------
-export function changeMineFloor(world: WorldState, floor: number, rng = Math.random): ActionResult {
+// ---------- Pillar 2 & v5: Gua Tambang 10 Lantai, Monster, Pedang, Bom & Peti Harta ----------
+export function changeMineFloor(
+  world: WorldState,
+  floor: number,
+  rng = Math.random,
+  enforceLock = false
+): ActionResult {
   migrateWorldState(world);
-  const target = Math.max(1, Math.min(5, Math.floor(floor)));
+  const target = Math.max(1, Math.min(MAX_MINE_FLOOR, Math.floor(floor)));
+  if (enforceLock && target > world.maxMineFloorUnlocked) {
+    return {
+      ok: false,
+      message: `🔒 Lantai ${target} belum terbuka! Temukan Tangga Turun di Lantai ${world.maxMineFloorUnlocked} dulu.`,
+      sfx: 'ui_no',
+    };
+  }
   world.mineFloor = target;
+  if (target > world.maxMineFloorUnlocked) {
+    world.maxMineFloorUnlocked = target;
+  }
   world.mineNodes = generateMineNodes(target, rng);
+  world.mineStairKey = target < MAX_MINE_FLOOR ? pickMineStairKey(world.mineNodes, rng) : null;
+  world.mineStairRevealed = false;
+  world.mineMonsters = generateMineMonsters(target, world.mineNodes, rng);
 
   for (const p of Object.values(world.players)) {
     if (p.map === 'mine') {
@@ -1124,20 +1508,535 @@ export function changeMineFloor(world: WorldState, floor: number, rng = Math.ran
   }
 
   const hint =
-    target === 1
-      ? 'Batu & Bijih Tembaga'
-      : target === 2
-        ? 'Tembaga & Bijih Besi'
-        : target === 3
-          ? 'Besi & Permata Kecubung'
-          : target === 4
-            ? 'Besi, Emas & Delima'
-            : 'Emas Melimpah & Zamrud Langka!';
+    target <= 2
+      ? 'Batu, Bijih Tembaga & Slime Hijau'
+      : target <= 4
+        ? 'Bijih Besi, Permata Kecubung & Kelelawar'
+        : target === 5
+          ? '🎁 Lantai Harta 5! Emas, Zamrud & Peti Pedang Baja!'
+          : target <= 8
+            ? 'Bijih Emas, Delima & Tengkorak Gua'
+            : target === 9
+              ? '💜 Bijih Iridium Langka & Roh Api!'
+              : '👑 Lantai Puncak 10! Iridium & Peti Katana Bintang!';
 
   return {
     ok: true,
     message: `⛏️ Gua Tambang Lantai ${target} — ${hint}`,
     sfx: 'step',
+    worldChanged: true,
+  };
+}
+
+export function descendMineFloor(world: WorldState, playerId: string, rng = Math.random): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player) return { ok: false };
+  if (!world.mineStairRevealed || world.mineFloor >= MAX_MINE_FLOOR) {
+    return { ok: false, message: 'Tangga turun belum ditemukan di lantai ini!', sfx: 'ui_no' };
+  }
+  const nextFloor = Math.min(MAX_MINE_FLOOR, world.mineFloor + 1);
+  const firstUnlock = nextFloor > world.maxMineFloorUnlocked;
+  const lvUp = addSkillXp(player, 'mining', firstUnlock ? 22 : 10);
+  const res = changeMineFloor(world, nextFloor, rng, false);
+  if (firstUnlock && nextFloor === 5) {
+    addMemory(world, 'mine_floor_5', '⚔️', 'Menembus Gua Tambang Lantai 5');
+  }
+  if (firstUnlock && nextFloor === 10) {
+    addMemory(world, 'mine_floor_10', '👑', 'Mencapai Dasar Gua Tambang Lantai 10!');
+  }
+  return {
+    ...res,
+    message: lvUp || (firstUnlock ? `🪜 Membuka Lantai ${nextFloor} Gua Tambang! ✨` : res.message),
+    sfx: 'harvest',
+  };
+}
+
+export function openMineChest(world: WorldState, playerId: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player) return { ok: false };
+  const floor = world.mineFloor;
+  if (floor !== 5 && floor !== 10) return { ok: false };
+  if (world.mineChestClaimedFloors.includes(floor)) {
+    return { ok: true, message: `Peti Harta Lantai ${floor} sudah pernah dibuka.`, sfx: 'ui_ok' };
+  }
+
+  world.mineChestClaimedFloors.push(floor);
+  if (floor === 5) {
+    addItem(player, 'sword_steel', 1);
+    world.gold += 300;
+    addMemory(world, 'chest_f5', '🗡️', 'Membuka Peti Harta Lantai 5 (Pedang Baja)');
+    return {
+      ok: true,
+      message: '🎁 PETI HARTA LANTAI 5! Mendapat ⚔️ Pedang Baja (38 DMG) + 300g! ✨',
+      sfx: 'harvest',
+      effect: { kind: 'sparkle', map: 'mine', tx: 10, ty: 5 },
+      worldChanged: true,
+    };
+  }
+
+  // Floor 10 Legend Chest!
+  addItem(player, 'sword_star', 1);
+  addItem(player, 'bar_iridium', 2);
+  world.gold += 1000;
+  addMemory(world, 'chest_f10', '👑', 'Menaklukkan Peti Harta Lantai 10 (Katana Bintang!)');
+  return {
+    ok: true,
+    message: '👑 PETI HARTA LANTAI 10! Mendapat ✨ Katana Bintang (58 DMG) + 2× Batang Iridium + 1000g + Kostum Ksatria Emas! 🎉',
+    sfx: 'harvest',
+    effect: { kind: 'sparkle', map: 'mine', tx: 10, ty: 5 },
+    worldChanged: true,
+  };
+}
+
+export function attackMineMonsters(
+  world: WorldState,
+  playerId: string,
+  tx: number,
+  ty: number,
+  weaponId: string,
+  rng = Math.random
+): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player || player.map !== 'mine') return { ok: false };
+
+  const wdef = ITEM_BY_ID[weaponId];
+  const baseDmg = wdef?.attackDamage || 8;
+  const combatLv = getSkillLevel(player, 'combat');
+  const dmg = Math.round(baseDmg * (1 + (combatLv - 1) * 0.15));
+
+  const hitX = tx * TILE_SIZE + TILE_SIZE / 2;
+  const hitY = ty * TILE_SIZE + TILE_SIZE / 2;
+  let hitAny = false;
+  let slainMsg = '';
+  let lvUpMsg: string | null = null;
+  let stairMsg = '';
+
+  const survivors: MineMonsterState[] = [];
+  for (const m of world.mineMonsters) {
+    const dist = Math.hypot(m.x - hitX, m.y - hitY);
+    if (dist <= 30) {
+      hitAny = true;
+      m.hp -= dmg;
+      // Knockback away from player
+      const kdx = m.x - player.x;
+      const kdy = m.y - player.y;
+      const klen = Math.hypot(kdx, kdy) || 1;
+      const nx = m.x + (kdx / klen) * 14;
+      const ny = m.y + (kdy / klen) * 14;
+      const ntx = Math.floor(nx / TILE_SIZE);
+      const nty = Math.floor(ny / TILE_SIZE);
+      if (!isTileSolid(world, 'mine', ntx, nty)) {
+        m.x = nx;
+        m.y = ny;
+      }
+
+      if (m.hp <= 0) {
+        const mdef = MONSTER_DEFS[m.kind];
+        world.totalMonstersSlain = (world.totalMonstersSlain || 0) + 1;
+        addItem(player, m.dropId, 1);
+        const dropName = ITEM_BY_ID[m.dropId]?.name || 'Loot';
+        let bonusTxt = '';
+        if (rng() < 0.25 + (combatLv - 1) * 0.04) {
+          const extra = world.mineFloor >= 9 ? 'ore_iridium' : world.mineFloor >= 6 ? 'ore_gold' : 'ore_copper';
+          addItem(player, extra, 1);
+          bonusTxt = ` & 1× ${ITEM_BY_ID[extra]?.name}`;
+        }
+        const lu = addSkillXp(player, 'combat', mdef?.xp || 18);
+        if (lu) lvUpMsg = lu;
+        addMemory(world, 'first_monster', '⚔️', 'Mengalahkan Monster Pertama di Gua Tambang');
+        slainMsg = `⚔️ Mengalahkan ${mdef?.name || 'Monster'}! (+1 ${dropName}${bonusTxt})`;
+
+        // Defeating monsters has a chance to reveal the hidden staircase (guaranteed if all monsters & rocks nearly gone)
+        if (!world.mineStairRevealed && world.mineFloor < MAX_MINE_FLOOR && rng() < 0.35) {
+          world.mineStairKey = tileKey(Math.floor(m.x / TILE_SIZE), Math.floor(m.y / TILE_SIZE));
+          world.mineStairRevealed = true;
+          stairMsg = ' 🪜 Tangga Turun ditemukan!';
+        }
+        continue;
+      }
+    }
+    survivors.push(m);
+  }
+  world.mineMonsters = survivors;
+
+  if (!hitAny) {
+    return {
+      ok: true,
+      sfx: 'chop',
+      effect: { kind: 'slash', map: 'mine', tx, ty },
+      worldChanged: false,
+    };
+  }
+
+  return {
+    ok: true,
+    message: lvUpMsg || (slainMsg ? `${slainMsg}${stairMsg}` : `⚔️ Serangan mengenai monster! (-${dmg} HP)`),
+    sfx: slainMsg ? 'harvest' : 'chop',
+    effect: { kind: 'slash', map: 'mine', tx, ty, text: `-${dmg}` },
+    worldChanged: true,
+  };
+}
+
+export function damagePlayerInMine(world: WorldState, playerId: string, damage: number): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player || player.map !== 'mine' || damage <= 0) return { ok: false };
+  player.hp = Math.max(0, player.hp - damage);
+  if (player.hp <= 0) {
+    // Safe Stardew-style rescue back home (lose small gold fee, never lose tools!)
+    const fee = Math.min(150, Math.floor(world.gold * 0.1));
+    world.gold = Math.max(0, world.gold - fee);
+    player.map = 'house';
+    const wakeTx = world.houseLevel === 2 ? 7 : 6;
+    player.x = wakeTx * TILE_SIZE + TILE_SIZE / 2;
+    player.y = 6 * TILE_SIZE + TILE_SIZE / 2;
+    player.hp = player.maxHp;
+    player.energy = Math.max(20, Math.floor(player.maxEnergy * 0.5));
+    return {
+      ok: true,
+      message: `💫 Kamu pingsan di Gua Tambang dan diselamatkan Kang Joko ke Rumah Kita!${fee > 0 ? ` (-${fee}g biaya obat)` : ''}`,
+      sfx: 'ui_no',
+      worldChanged: true,
+    };
+  }
+  return {
+    ok: true,
+    message: `💥 Terkena serangan monster! (-${damage}❤️ HP, sisa ${player.hp}/${player.maxHp})`,
+    sfx: 'ui_no',
+    effect: { kind: 'stone', map: 'mine', tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE), text: `-${damage}❤️` },
+    worldChanged: true,
+  };
+}
+
+export function useBombInMine(
+  world: WorldState,
+  playerId: string,
+  tx: number,
+  ty: number,
+  rng = Math.random
+): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player || player.map !== 'mine') {
+    return { ok: false, message: 'Bom Tambang hanya bisa digunakan di dalam Gua Tambang 💣', sfx: 'ui_no' };
+  }
+  if (!removeItemById(player, 'bomb', 1)) {
+    return { ok: false, message: 'Kamu tidak punya Bom Tambang di tas!', sfx: 'ui_no' };
+  }
+
+  let broken = 0;
+  let stairFound = false;
+  let xpTotal = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const k = tileKey(tx + dx, ty + dy);
+      const node = world.mineNodes[k];
+      if (!node) continue;
+      delete world.mineNodes[k];
+      broken++;
+      world.totalMined = (world.totalMined || 0) + 1;
+      if (node.kind === 'copper') {
+        addItem(player, 'ore_copper', 2);
+        xpTotal += 10;
+      } else if (node.kind === 'iron') {
+        addItem(player, 'ore_iron', 2);
+        xpTotal += 14;
+      } else if (node.kind === 'gold') {
+        addItem(player, 'ore_gold', 2);
+        xpTotal += 20;
+      } else if (node.kind === 'iridium') {
+        addItem(player, 'ore_iridium', 2);
+        xpTotal += 32;
+      } else if (node.kind === 'gem') {
+        addItem(player, node.gemId || 'gem_topaz', 1);
+        xpTotal += 24;
+      } else {
+        addItem(player, 'stone', 2);
+        xpTotal += 5;
+      }
+      if (!world.mineStairRevealed && world.mineFloor < MAX_MINE_FLOOR && k === world.mineStairKey) {
+        world.mineStairRevealed = true;
+        stairFound = true;
+      }
+    }
+  }
+  if (!world.mineStairRevealed && world.mineFloor < MAX_MINE_FLOOR && Object.keys(world.mineNodes).length <= 3) {
+    world.mineStairKey = tileKey(tx, ty);
+    world.mineStairRevealed = true;
+    stairFound = true;
+  }
+
+  // Blast damage to monsters in 3x3 radius
+  const cx = tx * TILE_SIZE + TILE_SIZE / 2;
+  const cy = ty * TILE_SIZE + TILE_SIZE / 2;
+  let blastedMonsters = 0;
+  const remain: MineMonsterState[] = [];
+  for (const m of world.mineMonsters) {
+    if (Math.hypot(m.x - cx, m.y - cy) <= 44) {
+      m.hp -= 45;
+      if (m.hp <= 0) {
+        blastedMonsters++;
+        world.totalMonstersSlain = (world.totalMonstersSlain || 0) + 1;
+        addItem(player, m.dropId, 1);
+        addSkillXp(player, 'combat', MONSTER_DEFS[m.kind]?.xp || 18);
+        continue;
+      }
+    }
+    remain.push(m);
+  }
+  world.mineMonsters = remain;
+  const lvUp = addSkillXp(player, 'mining', xpTotal);
+
+  return {
+    ok: true,
+    message:
+      lvUp ||
+      `💣 BOOM! Meledakkan ${broken} batu${blastedMonsters > 0 ? ` & ${blastedMonsters} monster` : ''}!${stairFound ? ' 🪜 Tangga Turun terlihat!' : ''}`,
+    sfx: 'chop',
+    effect: { kind: 'bomb', map: 'mine', tx, ty },
+    worldChanged: true,
+  };
+}
+
+export function craftSword(world: WorldState, playerId: string, swordId: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  const def = SWORD_FORGE_CATALOG.find((s) => s.id === swordId);
+  const itemDef = ITEM_BY_ID[swordId];
+  if (!player || !def || !itemDef) return { ok: false };
+  if (countItem(player, swordId) > 0) {
+    return { ok: false, message: `Kamu sudah memiliki ${itemDef.name}!`, sfx: 'ui_no' };
+  }
+  if (world.gold < def.gold) {
+    return { ok: false, message: `Uang bersama kurang! Butuh ${def.gold}g.`, sfx: 'ui_no' };
+  }
+  if (countItem(player, def.barId) < def.barQty) {
+    return { ok: false, message: `Butuh ${def.barQty}× ${ITEM_BY_ID[def.barId]?.name}!`, sfx: 'ui_no' };
+  }
+  if (def.extraId && def.extraQty && countItem(player, def.extraId) < def.extraQty) {
+    return { ok: false, message: `Butuh ${def.extraQty}× ${ITEM_BY_ID[def.extraId]?.name}!`, sfx: 'ui_no' };
+  }
+  if (!addItem(player, swordId, 1)) {
+    return { ok: false, message: 'Tasmu penuh!', sfx: 'ui_no' };
+  }
+  world.gold -= def.gold;
+  removeItemById(player, def.barId, def.barQty);
+  if (def.extraId && def.extraQty) removeItemById(player, def.extraId, def.extraQty);
+  addSkillXp(player, 'combat', 20);
+  return {
+    ok: true,
+    message: `⚔️ Kang Joko menempa ${itemDef.name} (${def.damage} DMG) untukmu! (-${def.gold}g)`,
+    sfx: 'craft',
+    worldChanged: true,
+  };
+}
+
+// ---------- v5 Balai Desa (Community Hall Bundles) ----------
+export function contributeBundle(
+  world: WorldState,
+  playerId: string,
+  bundleId: BundleRoomId,
+  slotId: string
+): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  const bundle = BUNDLE_BY_ID[bundleId];
+  if (!player || !bundle) return { ok: false };
+  const slotDef = bundle.slots.find((s) => s.id === slotId);
+  if (!slotDef) return { ok: false };
+
+  const doneList = world.bundles[bundleId];
+  if (doneList.includes(slotId)) {
+    return { ok: false, message: 'Slot bundel ini sudah terisi!', sfx: 'ui_no' };
+  }
+
+  const minQ = slotDef.minQuality || 0;
+  if (!removeItemsWithMinQuality(player, slotDef.acceptedItemIds, slotDef.qty, minQ)) {
+    return {
+      ok: false,
+      message: `Item di tas belum mencukupi (${slotDef.label})!`,
+      sfx: 'ui_no',
+    };
+  }
+
+  doneList.push(slotId);
+  const relSkill: SkillId =
+    bundleId === 'farm_bundle'
+      ? 'farming'
+      : bundleId === 'mine_bundle'
+        ? 'mining'
+        : bundleId === 'fish_bundle'
+          ? 'fishing'
+          : 'foraging';
+  addSkillXp(player, relSkill, 25);
+
+  // Check if entire room bundle is now complete!
+  if (doneList.length >= bundle.slots.length) {
+    world.gold += bundle.rewardGold;
+    let rewardBanner = '';
+    if (bundleId === 'farm_bundle' && !world.greenhouseUnlocked) {
+      world.greenhouseUnlocked = true;
+      addMemory(world, 'greenhouse_unlock', '🌿', 'Membuka Rumah Kaca Segala Musim!');
+      rewardBanner = '🌿 RUMAH KACA DI KEBUN KITA KINI TERBUKA! Tanam segala musim sepanjang tahun!';
+    } else if (bundleId === 'mine_bundle' && !world.forestUnlocked) {
+      world.forestUnlocked = true;
+      addMemory(world, 'forest_unlock', '🌲', 'Memperbaiki Jembatan Hutan Rahasia & Onsen!');
+      rewardBanner = '🌲 JEMBATAN HUTAN RAHASIA & KOLAM AIR PANAS (ONSEN) DI UTARA KEBUN TERBUKA!';
+    } else if (bundleId === 'fish_bundle' && !world.fruitTreesUnlocked) {
+      world.fruitTreesUnlocked = true;
+      addMemory(world, 'fruit_trees_unlock', '🍎', 'Membuka Bibit Pohon Buah & Bonus Pancing!');
+      rewardBanner = '🍎 BIBIT POHON BUAH TERBUKA DI TOKO PAK BUDI + BONUS ZONA PANCING +10%!';
+    } else if (bundleId === 'love_bundle' && !world.picnicGazeboUnlocked) {
+      world.picnicGazeboUnlocked = true;
+      for (const p of Object.values(world.players)) {
+        p.maxEnergy += 10;
+        p.energy = Math.min(p.maxEnergy, p.energy + 10);
+      }
+      addMemory(world, 'love_bundle_unlock', '🧺', 'Menuntaskan Bundel Kuliner & Cinta!');
+      rewardBanner = '💕 BUNDEL CINTA TUNTAS! +10⚡ Max Energi permanen untuk kalian berdua!';
+    }
+
+    // Check if ALL 4 bundles are finished!
+    const allDone = COMMUNITY_BUNDLES.every((b) => (world.bundles[b.id]?.length || 0) >= b.slots.length);
+    if (allDone && !world.couple.memories.some((m) => m.id === 'community_hero')) {
+      addItem(player, 'trophy_hall', 1);
+      addMemory(world, 'community_hero', '🏆', 'Pahlawan Balai Desa — Seluruh 4 Bundel Tuntas!');
+      rewardBanner += ' 🏆 SEMUA 4 BUNDEL TUNTAS! Mendapat Trofi Balai Desa & Kostum Bangsawan Desa!';
+    }
+
+    return {
+      ok: true,
+      message: `🎉 ${bundle.name} TUNTAS! (+${bundle.rewardGold}g) ${rewardBanner}`,
+      sfx: 'harvest',
+      effect: { kind: 'sparkle', map: 'village', tx: 22, ty: 6 },
+      worldChanged: true,
+    };
+  }
+
+  return {
+    ok: true,
+    message: `🏛️ Menyumbangkan ${slotDef.label} ke ${bundle.name}! (${doneList.length}/${bundle.slots.length}) ✨`,
+    sfx: 'coin',
+    effect: { kind: 'sparkle', map: 'village', tx: 22, ty: 6 },
+    worldChanged: true,
+  };
+}
+
+export function unlockForestManual(world: WorldState, playerId: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player) return { ok: false };
+  if (world.forestUnlocked) return { ok: true, message: 'Jembatan Hutan Rahasia sudah terbuka!' };
+  if ((player.toolLevels?.axe || 0) < 2) {
+    return {
+      ok: false,
+      message: '🔒 Butuh Kapak Besi Lv.2 (+500g) ATAU selesaikan ⛏️ Bundel Tambang di Balai Desa!',
+      sfx: 'ui_no',
+    };
+  }
+  if (world.gold < FOREST_MANUAL_UNLOCK_COST) {
+    return { ok: false, message: `Butuh ${FOREST_MANUAL_UNLOCK_COST}g untuk memperbaiki jembatan!`, sfx: 'ui_no' };
+  }
+  world.gold -= FOREST_MANUAL_UNLOCK_COST;
+  world.forestUnlocked = true;
+  addMemory(world, 'forest_unlock', '🌲', 'Membuka Jembatan Hutan Rahasia & Onsen!');
+  return {
+    ok: true,
+    message: '🌲 Jembatan Hutan Rahasia & Kolam Air Panas (Onsen) kini terbuka di utara kebun! ✨',
+    sfx: 'craft',
+    effect: { kind: 'sparkle', map: 'farm', tx: 15, ty: 1 },
+    worldChanged: true,
+  };
+}
+
+export function healInOnsen(world: WorldState, playerId: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player || player.map !== 'forest') return { ok: false };
+  if (player.energy >= player.maxEnergy && player.hp >= player.maxHp) {
+    return { ok: false };
+  }
+  const partnerInForest = Object.values(world.players).some((p) => p.id !== playerId && p.map === 'forest');
+  const eGain = partnerInForest ? 12 : 8;
+  const hpGain = partnerInForest ? 18 : 12;
+  player.energy = Math.min(player.maxEnergy, player.energy + eGain);
+  player.hp = Math.min(player.maxHp, player.hp + hpGain);
+  addMemory(world, 'first_onsen', '♨️', 'Berendam Hangat di Kolam Air Panas Hutan');
+  return {
+    ok: true,
+    sfx: 'water',
+    effect: {
+      kind: partnerInForest ? 'heart' : 'steam',
+      map: 'forest',
+      tx: Math.floor(player.x / TILE_SIZE),
+      ty: Math.floor(player.y / TILE_SIZE),
+    },
+    worldChanged: true,
+  };
+}
+
+export function doRomanticPicnic(world: WorldState, playerId: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player) return { ok: false };
+  if (world.picnicDoneDay === world.day) {
+    return {
+      ok: true,
+      message: '🧺 Kalian sudah menikmati Piknik Romantis hari ini! Buff Bahagia Berdua masih aktif 💕',
+      sfx: 'emote',
+    };
+  }
+  // Consume 1 edible food/crop item from active slot or backpack
+  let foodIdx = -1;
+  const activeSlot = player.inventory[player.selectedSlot];
+  if (activeSlot && ITEM_BY_ID[activeSlot.itemId]?.energyRestore) {
+    foodIdx = player.selectedSlot;
+  } else {
+    foodIdx = player.inventory.findIndex((s) => s && ITEM_BY_ID[s.itemId]?.energyRestore);
+  }
+  if (foodIdx < 0) {
+    return {
+      ok: false,
+      message: '🧺 Bawa minimal 1 makanan/buah (mis. Pai, Stroberi, Apel, atau Onigiri) untuk menggelar Piknik Romantis!',
+      sfx: 'ui_no',
+    };
+  }
+  const foodName = ITEM_BY_ID[player.inventory[foodIdx]!.itemId]?.name || 'bekal';
+  removeItemFromSlot(player, foodIdx, 1);
+  world.picnicDoneDay = world.day;
+  const mapId = player.map;
+  for (const p of Object.values(world.players)) {
+    p.picnicBuffDay = world.day;
+    p.energy = Math.min(p.maxEnergy, p.energy + 25);
+    p.hp = Math.min(p.maxHp, p.hp + 30);
+  }
+  addMemory(world, 'romantic_picnic', '🧺', `Piknik Romantis Berdua dengan ${foodName}`);
+  return {
+    ok: true,
+    message: `🧺💕 Piknik Romantis dengan ${foodName}! Kalian dapat Buff Bahagia Berdua (+15% kecepatan jalan, +25⚡ & +30❤️) + Kostum Busana Pesta!`,
+    sfx: 'emote',
+    effect: { kind: 'heart', map: mapId, tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE) },
+    worldChanged: true,
+  };
+}
+
+export function changePlayerAvatar(world: WorldState, playerId: string, avatarId: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  const def = AVATARS.find((a) => a.id === avatarId);
+  if (!player || !def) return { ok: false };
+  if (!isAvatarUnlocked(def, world)) {
+    return { ok: false, message: `🔒 Kostum ${def.label} terkunci! Syarat: ${def.unlockHint || 'Tantangan desa'}.`, sfx: 'ui_no' };
+  }
+  player.avatar = def.id;
+  return {
+    ok: true,
+    message: `👗 Berganti penampilan menjadi ${def.label}! ✨`,
+    sfx: 'emote',
+    effect: { kind: 'sparkle', map: player.map, tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE) },
     worldChanged: true,
   };
 }
@@ -1373,17 +2272,18 @@ export function chestDeposit(world: WorldState, playerId: string, chestKey: stri
   const slot = player.inventory[slotIndex];
   if (!slot || qty <= 0) return { ok: false };
   const def = ITEM_BY_ID[slot.itemId];
-  if (!def || def.category === 'tool') {
-    return { ok: false, message: 'Alat pribadi tetap di tasmu ya.', sfx: 'ui_no' };
+  if (!def || def.category === 'tool' || def.category === 'weapon') {
+    return { ok: false, message: 'Alat & senjata pribadi tetap di tasmu ya.', sfx: 'ui_no' };
   }
   const actual = Math.min(qty, slot.qty);
-  if (!addItemToSlots(chest, slot.itemId, actual)) {
+  const q: ItemQuality = slot.quality || 0;
+  if (!addItemToSlots(chest, slot.itemId, actual, q)) {
     return { ok: false, message: 'Peti Bersama penuh!', sfx: 'ui_no' };
   }
   removeItemFromSlot(player, slotIndex, actual);
   return {
     ok: true,
-    message: `Menyimpan ${actual}× ${def.name} ke Peti Bersama 🧰`,
+    message: `Menyimpan ${actual}× ${def.name}${getQualityLabel(q)} ke Peti Bersama 🧰`,
     sfx: 'ui_ok',
     worldChanged: true,
   };
@@ -1398,13 +2298,14 @@ export function chestWithdraw(world: WorldState, playerId: string, chestKey: str
   const def = ITEM_BY_ID[slot.itemId];
   if (!def) return { ok: false };
   const actual = Math.min(qty, slot.qty);
-  if (!addItem(player, slot.itemId, actual)) {
+  const q: ItemQuality = slot.quality || 0;
+  if (!addItem(player, slot.itemId, actual, q)) {
     return { ok: false, message: 'Tasmu penuh!', sfx: 'ui_no' };
   }
   removeItemFromSlots(chest, chestSlotIndex, actual);
   return {
     ok: true,
-    message: `Mengambil ${actual}× ${def.name} dari Peti Bersama 🧰`,
+    message: `Mengambil ${actual}× ${def.name}${getQualityLabel(q)} dari Peti Bersama 🧰`,
     sfx: 'ui_ok',
     worldChanged: true,
   };
@@ -1498,45 +2399,54 @@ export function giftItemToNpc(world: WorldState, playerId: string, npcId: string
     return { ok: false, message: 'Alat berkebun tidak bisa dihadiahkan ke warga.', sfx: 'ui_no' };
   }
 
+  const giftQ: ItemQuality = slot.quality || 0;
   if (!removeItemFromSlot(player, slotIndex, 1)) return { ok: false };
 
   const isBirthday = def.birthday === getCalendarDay(world.day);
   const mult = isBirthday ? 2 : 1;
+  const qMult = giftQ === 2 ? 1.5 : giftQ === 1 ? 1.25 : 1;
+  const calcPts = (b: number) => Math.round(b * mult * qMult);
+  const qTag = getQualityLabel(giftQ);
 
   let basePts = 20;
-  let reaction = `Terima kasih atas ${item.name}-nya ya! Baik sekali kalian berdua.`;
-  let toast = `${def.name} menerima ${item.name} (+${basePts * mult}❤️)`;
+  let reaction = `Terima kasih atas ${item.name}${qTag}-nya ya! Baik sekali kalian berdua.`;
+  let toast = `${def.name} menerima ${item.name}${qTag} (+${calcPts(basePts)}❤️)`;
 
-  const isCookedLove = item.id === 'dish_pai_stroberi' || item.id === 'dish_teh_tulip' || item.id === 'dish_sushi';
+  const isCookedLove =
+    item.id === 'dish_pai_stroberi' ||
+    item.id === 'dish_teh_tulip' ||
+    item.id === 'dish_sushi' ||
+    item.id === 'dish_pai_apel' ||
+    item.id === 'dish_sup_jamur';
   if (def.loves.includes(item.id) || (isCookedLove && (def.id === 'bu_siti' || def.id === 'teh_mei'))) {
     basePts = 80;
     if (!fr.knownLoves.includes(item.id)) fr.knownLoves.push(item.id);
     reaction = isBirthday
       ? `🎂✨ Wah!! ${item.name} favoritku di hari ulang tahunku?! Ini hadiah terbaik sepanjang tahun, terima kasih banyak!! 💕`
       : `✨ Wah, ${item.name} ini kesukaanku banget!! Bagaimana kamu tahu? Terima kasih banyak ya! 💕`;
-    toast = `${def.name} SANGAT SUKA ${item.name}! (+${basePts * mult}❤️)`;
+    toast = `${def.name} SANGAT SUKA ${item.name}${qTag}! (+${calcPts(basePts)}❤️)`;
   } else if (def.likes.includes(item.id) || item.category === 'food' || item.category === 'fish') {
     basePts = 45;
     if (!fr.knownLikes.includes(item.id)) fr.knownLikes.push(item.id);
     reaction = isBirthday
       ? `🎂 Wah, ${item.name} untuk ulang tahunku! Aku suka sekali, terima kasih ya! 😊`
       : `😊 Eh, ${item.name}! Aku suka ini, terima kasih banyak ya!`;
-    toast = `${def.name} suka ${item.name}! (+${basePts * mult}❤️)`;
+    toast = `${def.name} suka ${item.name}${qTag}! (+${calcPts(basePts)}❤️)`;
   } else if (isBirthday) {
     reaction = `🎂 Terima kasih sudah ingat ulang tahunku dan membawakan ${item.name}!`;
-    toast = `Hadiah ulang tahun untuk ${def.name}! (+${basePts * mult}❤️)`;
+    toast = `Hadiah ulang tahun untuk ${def.name}! (+${calcPts(basePts)}❤️)`;
   }
 
   fr.giftedToday = true;
-  addFriendshipPoints(world, npcId, basePts * mult);
+  addFriendshipPoints(world, npcId, calcPts(basePts));
   const hearts = getNpcHearts(world, npcId);
-  const sched = getVillagerScheduleTarget(def, world.minutes);
+  const sched = getVillagerScheduleTarget(def, world.minutes, world);
 
   return {
     ok: true,
     message: toast,
     sfx: 'emote',
-    effect: { kind: 'heart', map: 'village', tx: sched.tx, ty: sched.ty },
+    effect: { kind: 'heart', map: sched.map || 'village', tx: sched.tx, ty: sched.ty },
     worldChanged: true,
     dialogue: {
       speaker: def.name,
@@ -1608,10 +2518,22 @@ export function completeQuest(world: WorldState, playerId: string, questId: stri
   };
 }
 
-// ---------- Farming & Interactions ----------
-function tryHarvestPlot(world: WorldState, player: PlayerProfile, tx: number, ty: number, rng = Math.random): ActionResult | null {
+// ---------- Farming, Fruit Trees, Forest, Greenhouse, Mine & Interactions ----------
+function getPlotsMap(world: WorldState, mapId: MapId): Record<string, PlotState> {
+  return mapId === 'greenhouse' ? world.greenhousePlots : world.plots;
+}
+
+function tryHarvestPlot(
+  world: WorldState,
+  player: PlayerProfile,
+  mapId: MapId,
+  tx: number,
+  ty: number,
+  rng = Math.random
+): ActionResult | null {
+  const plotsMap = getPlotsMap(world, mapId);
   const key = tileKey(tx, ty);
-  const plot = world.plots[key];
+  const plot = plotsMap[key];
   if (!plot || !plot.cropId || !plot.ripe) return null;
 
   const crop = CROP_BY_ID[plot.cropId];
@@ -1619,8 +2541,9 @@ function tryHarvestPlot(world: WorldState, player: PlayerProfile, tx: number, ty
 
   const bonus = crop.bonusChance && rng() < crop.bonusChance ? 1 : 0;
   const qty = 1 + bonus;
+  const quality = rollItemQuality(getSkillLevel(player, 'farming'), Boolean(plot.fertilized), rng);
 
-  if (!addItem(player, crop.cropItemId, qty)) {
+  if (!addItem(player, crop.cropItemId, qty, quality)) {
     return { ok: false, message: 'Tas penuh! Simpan hasil panen di Peti Bersama atau Kotak Kirim dulu.', sfx: 'ui_no' };
   }
 
@@ -1634,36 +2557,112 @@ function tryHarvestPlot(world: WorldState, player: PlayerProfile, tx: number, ty
     plot.daysGrown = 0;
     plot.stage = 0;
     plot.ripe = false;
+    plot.fertilized = false;
   }
 
+  const xpGain = 12 + crop.growDays * 2;
+  const lvUp = addSkillXp(player, 'farming', xpGain);
   world.totalHarvested = (world.totalHarvested || 0) + qty;
   addMemory(world, 'first_harvest', '🌾', 'Panen Pertama di Kebun Kita');
   syncStoryQuestProgress(world);
 
+  const qTag = getQualityLabel(quality);
   return {
     ok: true,
-    message: bonus > 0 ? `Panen bonus! +${qty} ${crop.name} ✨` : `Memanen ${crop.name}! 🌾`,
+    message: lvUp || (bonus > 0 ? `Panen bonus! +${qty} ${crop.name}${qTag} ✨` : `Memanen ${crop.name}${qTag}! 🌾`),
+    sfx: 'harvest',
+    effect: { kind: 'sparkle', map: mapId, tx, ty },
+    worldChanged: true,
+  };
+}
+
+function tryHarvestFruitTree(
+  world: WorldState,
+  player: PlayerProfile,
+  tx: number,
+  ty: number,
+  rng = Math.random
+): ActionResult | null {
+  const key = tileKey(tx, ty);
+  const tree = world.fruitTrees?.[key];
+  if (!tree) return null;
+  const tdef = FRUIT_TREES[tree.kind];
+  if (!tdef) return null;
+  if (!tree.fruitReady) {
+    if (tree.stage < 3) {
+      return {
+        ok: true,
+        message: `🌱 ${tdef.name} masih tumbuh (${tree.daysGrown}/6 hari hingga dewasa).`,
+        sfx: 'ui_ok',
+      };
+    }
+    return {
+      ok: true,
+      message: `🌳 ${tdef.name} dewasa! Buah berikutnya siap dalam ${Math.max(1, 2 - tree.daysSinceFruit)} hari.`,
+      sfx: 'ui_ok',
+    };
+  }
+  const q = rollItemQuality(getSkillLevel(player, 'farming') + 1, false, rng);
+  if (!addItem(player, tdef.fruitId, 1, q)) {
+    return { ok: false, message: 'Tas penuh! Kosongkan dulu untuk memetik buah pohon.', sfx: 'ui_no' };
+  }
+  tree.fruitReady = false;
+  tree.daysSinceFruit = 0;
+  const lvUp = addSkillXp(player, 'farming', 18);
+  world.totalHarvested = (world.totalHarvested || 0) + 1;
+  syncStoryQuestProgress(world);
+  addMemory(world, 'first_fruit_tree', '🍎', `Memetik Buah Pertama dari ${tdef.name}`);
+  return {
+    ok: true,
+    message: lvUp || `🍎 Memetik 1× ${ITEM_BY_ID[tdef.fruitId]?.name}${getQualityLabel(q)} dari ${tdef.name}! ✨`,
     sfx: 'harvest',
     effect: { kind: 'sparkle', map: 'farm', tx, ty },
     worldChanged: true,
   };
 }
 
-function tryPickupBeachForage(world: WorldState, player: PlayerProfile, tx: number, ty: number): ActionResult | null {
+function tryPickupBeachForage(world: WorldState, player: PlayerProfile, tx: number, ty: number, rng = Math.random): ActionResult | null {
   const key = tileKey(tx, ty);
   const forage = world.beachForage?.[key];
   if (!forage) return null;
   const def = ITEM_BY_ID[forage.itemId];
   if (!def) return null;
-  if (!addItem(player, forage.itemId, 1)) {
+  const fLv = getSkillLevel(player, 'foraging');
+  const q = rollItemQuality(fLv, false, rng);
+  const qty = fLv >= 3 && rng() < 0.2 ? 2 : 1;
+  if (!addItem(player, forage.itemId, qty, q)) {
     return { ok: false, message: 'Tasmu penuh! Kosongkan dulu untuk mengambil hasil pantai.', sfx: 'ui_no' };
   }
   delete world.beachForage[key];
+  const lvUp = addSkillXp(player, 'foraging', 12);
   return {
     ok: true,
-    message: `🐚 Menemukan 1× ${def.name} di Pantai Selatan! ✨`,
+    message: lvUp || `🐚 Menemukan ${qty}× ${def.name}${getQualityLabel(q)} di Pantai Selatan! ✨`,
     sfx: 'harvest',
     effect: { kind: 'sparkle', map: 'beach', tx, ty },
+    worldChanged: true,
+  };
+}
+
+function tryPickupForestForage(world: WorldState, player: PlayerProfile, tx: number, ty: number, rng = Math.random): ActionResult | null {
+  const key = tileKey(tx, ty);
+  const forage = world.forestForage?.[key];
+  if (!forage) return null;
+  const def = ITEM_BY_ID[forage.itemId];
+  if (!def) return null;
+  const fLv = getSkillLevel(player, 'foraging');
+  const q = rollItemQuality(fLv, false, rng);
+  const qty = fLv >= 3 && rng() < 0.2 ? 2 : 1;
+  if (!addItem(player, forage.itemId, qty, q)) {
+    return { ok: false, message: 'Tasmu penuh! Kosongkan dulu untuk memungut hasil hutan.', sfx: 'ui_no' };
+  }
+  delete world.forestForage[key];
+  const lvUp = addSkillXp(player, 'foraging', 15);
+  return {
+    ok: true,
+    message: lvUp || `🍄 Memungut ${qty}× ${def.name}${getQualityLabel(q)} di Hutan Rahasia! ✨`,
+    sfx: 'harvest',
+    effect: { kind: 'sparkle', map: 'forest', tx, ty },
     worldChanged: true,
   };
 }
@@ -1686,15 +2685,37 @@ export function interactAt(world: WorldState, playerId: string, mapId: MapId, tx
     }
     const animal = world.animals.find((a) => a.tx === tx && a.ty === ty);
     if (animal) {
-      return petAnimal(world, playerId, animal.id);
+      return petAnimal(world, playerId, animal.id, rng);
     }
-    const harvested = tryHarvestPlot(world, player, tx, ty, rng);
+    const fruitRes = tryHarvestFruitTree(world, player, tx, ty, rng);
+    if (fruitRes) return fruitRes;
+    const harvested = tryHarvestPlot(world, player, 'farm', tx, ty, rng);
+    if (harvested) return harvested;
+  }
+
+  if (mapId === 'greenhouse') {
+    const harvested = tryHarvestPlot(world, player, 'greenhouse', tx, ty, rng);
     if (harvested) return harvested;
   }
 
   if (mapId === 'beach') {
-    const picked = tryPickupBeachForage(world, player, tx, ty);
+    const picked = tryPickupBeachForage(world, player, tx, ty, rng);
     if (picked) return picked;
+  }
+
+  if (mapId === 'forest') {
+    const picked = tryPickupForestForage(world, player, tx, ty, rng);
+    if (picked) return picked;
+  }
+
+  if (mapId === 'mine') {
+    const key = tileKey(tx, ty);
+    if (world.mineStairRevealed && world.mineStairKey === key && world.mineFloor < MAX_MINE_FLOOR) {
+      return descendMineFloor(world, playerId, rng);
+    }
+    if ((world.mineFloor === 5 || world.mineFloor === 10) && tx === 10 && ty === 5 && !world.mineChestClaimedFloors.includes(world.mineFloor)) {
+      return openMineChest(world, playerId);
+    }
   }
 
   if (mapId === 'house') {
@@ -1725,7 +2746,42 @@ export function interactAt(world: WorldState, playerId: string, mapId: MapId, tx
     if (inter.kind === 'furnace_public') return { ok: true, openModal: 'artisan', artisanKind: 'furnace', sfx: 'ui_ok' };
     if (inter.kind === 'festival') return { ok: true, openModal: 'festival', sfx: 'ui_ok' };
     if (inter.kind === 'mine_ladder') return { ok: true, openModal: 'mine', sfx: 'ui_ok' };
+    if (inter.kind === 'community_hall') return { ok: true, openModal: 'community_hall', sfx: 'ui_ok' };
     if (inter.kind === 'bed') return toggleSleep(world, playerId, !player.inBed);
+    if (inter.kind === 'picnic') return doRomanticPicnic(world, playerId);
+    if (inter.kind === 'forest_gate') {
+      if ((player.toolLevels?.axe || 0) >= 2 && world.gold >= FOREST_MANUAL_UNLOCK_COST) {
+        return unlockForestManual(world, playerId);
+      }
+      return {
+        ok: true,
+        sfx: 'ui_ok',
+        dialogue: {
+          speaker: 'Jembatan Hutan Rahasia (Terkunci)',
+          text: '🪨 Jalan ke Hutan Rahasia & Kolam Air Panas (Onsen) tertutup batu besar!\n\nCara membuka:\n1) Selesaikan ⛏️ Bundel Tambang & Tempa di Balai Desa (Alun-Alun Timur), ATAU\n2) Upgrade Kapak ke Lv.2 (Besi) & bawa 500g lalu tekan E di sini!',
+        },
+      };
+    }
+    if (inter.kind === 'greenhouse_locked') {
+      return {
+        ok: true,
+        sfx: 'ui_ok',
+        dialogue: {
+          speaker: 'Rumah Kaca Kita (Terkunci)',
+          text: '🌿 Rumah Kaca ini masih perlu diperbaiki!\nSelesaikan 🌱 Bundel Panen & Kebun di Balai Desa (Alun-Alun Timur) bersama pasanganmu untuk membukanya — setelah terbuka, kamu bisa menanam benih SEGALA MUSIM termasuk saat Musim Dingin!',
+        },
+      };
+    }
+    if (inter.kind === 'onsen') {
+      return {
+        ok: true,
+        sfx: 'ui_ok',
+        dialogue: {
+          speaker: inter.title || '♨️ Kolam Air Panas',
+          text: inter.text || 'Masuk ke kolam air panas untuk berendam memulihkan Energi & HP!',
+        },
+      };
+    }
     if (inter.kind === 'sign') {
       return { ok: true, sfx: 'ui_ok', dialogue: { speaker: inter.title || 'Papan Info', text: inter.text || '' } };
     }
@@ -1757,7 +2813,7 @@ export function interactAt(world: WorldState, playerId: string, mapId: MapId, tx
       player.waterLevel = player.maxWater;
       return {
         ok: true,
-        message: `Penyiram air diisi penuh (${player.maxWater}/${player.maxWater}) di Sumur Desa! 💧`,
+        message: `Penyiram air diisi penuh (${player.maxWater}/${player.maxWater})! 💧`,
         sfx: 'water',
         effect: { kind: 'water', map: mapId, tx, ty },
         worldChanged: true,
@@ -1826,28 +2882,43 @@ export function useActiveItemAt(
     ) {
       return { ok: true, openModal: 'artisan', artisanKind: placed.kind, sfx: 'ui_ok' };
     }
-    const harvested = tryHarvestPlot(world, player, tx, ty, rng);
+    if (world.fruitTrees?.[key] && item?.id !== 'axe') {
+      const fr = tryHarvestFruitTree(world, player, tx, ty, rng);
+      if (fr) return fr;
+    }
+    const harvested = tryHarvestPlot(world, player, 'farm', tx, ty, rng);
     if (harvested) return harvested;
   }
 
-  // Beach foraging pickup on click/Space
+  if (mapId === 'greenhouse') {
+    const harvested = tryHarvestPlot(world, player, 'greenhouse', tx, ty, rng);
+    if (harvested) return harvested;
+  }
+
+  // Beach & Forest foraging pickup on click/Space
   if (mapId === 'beach') {
-    const picked = tryPickupBeachForage(world, player, tx, ty);
+    const picked = tryPickupBeachForage(world, player, tx, ty, rng);
+    if (picked) return picked;
+  }
+  if (mapId === 'forest') {
+    const picked = tryPickupForestForage(world, player, tx, ty, rng);
     if (picked) return picked;
   }
 
-  // Fishing rod on Farm Pond OR Beach Ocean!
+  // Fishing rod on Farm Pond OR Beach Ocean (auto-uses Bait if available!)
   if (item?.id === 'fishing_rod') {
     if ((mapId === 'farm' || mapId === 'beach') && map.water[ty]?.[tx]) {
       if (player.energy < 3) return { ok: false, message: 'Energi kurang untuk memancing! Makan bekal dulu.', sfx: 'ui_no' };
       player.energy -= 3;
+      const usedBait = removeItemById(player, 'bait', 1);
       const loc = mapId === 'beach' ? 'ocean' : 'pond';
       const fish = pickFishForWorld(world, loc, rng);
       return {
         ok: true,
+        message: usedBait ? '🪱 Memasang Umpan Ikan — ikan menyambar lebih cepat!' : undefined,
         sfx: 'cast',
         effect: { kind: 'water', map: mapId, tx, ty },
-        startFishing: { fishId: fish.id, tx, ty },
+        startFishing: { fishId: fish.id, tx, ty, usedBait },
         worldChanged: true,
       };
     }
@@ -1866,25 +2937,81 @@ export function useActiveItemAt(
   }
 
   const inter = map.interactables.find((i) => i.tx === tx && i.ty === ty);
-  if (inter) {
+  if (inter && inter.kind !== 'picnic') {
     return interactAt(world, playerId, mapId, tx, ty, rng);
   }
 
   if (!item) return { ok: false };
 
-  if (item.category === 'food' && item.energyRestore) {
+  if (item.category === 'food' && (item.energyRestore || item.hpRestore)) {
     return eatSlot(world, playerId, player.selectedSlot);
   }
 
-  // Gua Tambang mining with Pickaxe!
+  // Forest Hardwood Stump chopping (requires Axe Lv.1+!)
+  if (mapId === 'forest') {
+    if (item.id === 'axe') {
+      const fnode = world.forestNodes?.[key];
+      if (!fnode) return { ok: false };
+      if ((player.toolLevels?.axe || 0) < 1) {
+        return {
+          ok: false,
+          message: '🔒 Tunggul Kayu Keras butuh minimal Kapak Tembaga (Lv.1) dari Bengkel Kang Joko!',
+          sfx: 'ui_no',
+        };
+      }
+      if (player.energy < 3) return { ok: false, message: 'Energi kurang untuk menebang kayu keras!', sfx: 'ui_no' };
+      player.energy -= 3;
+      fnode.hp -= 1 + (player.toolLevels?.axe || 0);
+      if (fnode.hp <= 0) {
+        delete world.forestNodes[key];
+        const fLv = getSkillLevel(player, 'foraging');
+        const qty = fLv >= 3 && rng() < 0.3 ? 3 : 2;
+        addItem(player, 'hardwood', qty);
+        const lvUp = addSkillXp(player, 'foraging', 20);
+        return {
+          ok: true,
+          message: lvUp || `+${qty} Kayu Keras 🪵✨`,
+          sfx: 'chop',
+          effect: { kind: 'wood', map: 'forest', tx, ty },
+          worldChanged: true,
+        };
+      }
+      return { ok: true, sfx: 'chop', effect: { kind: 'wood', map: 'forest', tx, ty }, worldChanged: true };
+    }
+    return { ok: false, message: 'Gunakan Kapak Lv.1+ pada Tunggul Kayu Keras, atau tekan E pada jamur & Onsen!', sfx: 'ui_no' };
+  }
+
+  // Gua Tambang: Sword Combat, Bombs, Treasure Chest, Hidden Staircase & Pickaxe Mining!
   if (mapId === 'mine') {
+    if (world.mineStairRevealed && world.mineStairKey === key && world.mineFloor < MAX_MINE_FLOOR) {
+      return descendMineFloor(world, playerId, rng);
+    }
+    if ((world.mineFloor === 5 || world.mineFloor === 10) && tx === 10 && ty === 5 && !world.mineChestClaimedFloors.includes(world.mineFloor)) {
+      return openMineChest(world, playerId);
+    }
+    if (item.category === 'weapon') {
+      return attackMineMonsters(world, playerId, tx, ty, item.id, rng);
+    }
+    if (item.id === 'bomb') {
+      return useBombInMine(world, playerId, tx, ty, rng);
+    }
     if (item.id === 'pickaxe') {
       const node = world.mineNodes?.[key];
-      if (!node) return { ok: false };
-      if (player.energy < 2) {
+      if (!node) {
+        // Fallback: swinging pickaxe near a monster can bonk it lightly!
+        const hitX = tx * TILE_SIZE + TILE_SIZE / 2;
+        const hitY = ty * TILE_SIZE + TILE_SIZE / 2;
+        if (world.mineMonsters.some((m) => Math.hypot(m.x - hitX, m.y - hitY) <= 28)) {
+          return attackMineMonsters(world, playerId, tx, ty, 'pickaxe', rng);
+        }
+        return { ok: false };
+      }
+      const miningLv = getSkillLevel(player, 'mining');
+      const eCost = miningLv >= 4 ? 1 : 2;
+      if (player.energy < eCost) {
         return { ok: false, message: 'Energi habis! Makan bekal dulu sebelum menambang.', sfx: 'ui_no' };
       }
-      player.energy -= 2;
+      player.energy -= eCost;
       const power = 1 + (player.toolLevels?.pickaxe || 0);
       node.hp -= power;
       if (node.hp <= 0) {
@@ -1892,29 +3019,50 @@ export function useActiveItemAt(
         world.totalMined = (world.totalMined || 0) + 1;
         addMemory(world, 'first_mine', '⛏️', 'Menambang Bijih Pertama di Gua Tambang');
 
+        const bonusOre = miningLv >= 3 && rng() < 0.15 ? 1 : 0;
+        let stairFound = false;
+        if (!world.mineStairRevealed && world.mineFloor < MAX_MINE_FLOOR) {
+          if (key === world.mineStairKey || Object.keys(world.mineNodes).length <= 3) {
+            world.mineStairKey = key;
+            world.mineStairRevealed = true;
+            stairFound = true;
+          }
+        }
+        const stairTxt = stairFound ? ' 🪜 Tangga Turun ditemukan!' : '';
+
         if (node.kind === 'copper') {
-          addItem(player, 'ore_copper', 2);
+          addItem(player, 'ore_copper', 2 + bonusOre);
           addItem(player, 'stone', 1);
-          return { ok: true, message: '+2 Bijih Tembaga & +1 Batu ⛏️', sfx: 'chop', effect: { kind: 'stone', map: 'mine', tx, ty }, worldChanged: true };
+          const lvUp = addSkillXp(player, 'mining', 12);
+          return { ok: true, message: lvUp || `+${2 + bonusOre} Bijih Tembaga & +1 Batu ⛏️${stairTxt}`, sfx: 'chop', effect: { kind: 'stone', map: 'mine', tx, ty }, worldChanged: true };
         }
         if (node.kind === 'iron') {
-          addItem(player, 'ore_iron', 2);
+          addItem(player, 'ore_iron', 2 + bonusOre);
           addItem(player, 'stone', 1);
-          return { ok: true, message: '+2 Bijih Besi & +1 Batu ⛏️', sfx: 'chop', effect: { kind: 'stone', map: 'mine', tx, ty }, worldChanged: true };
+          const lvUp = addSkillXp(player, 'mining', 16);
+          return { ok: true, message: lvUp || `+${2 + bonusOre} Bijih Besi & +1 Batu ⛏️${stairTxt}`, sfx: 'chop', effect: { kind: 'stone', map: 'mine', tx, ty }, worldChanged: true };
         }
         if (node.kind === 'gold') {
-          addItem(player, 'ore_gold', 2);
+          addItem(player, 'ore_gold', 2 + bonusOre);
           addItem(player, 'stone', 1);
-          return { ok: true, message: '✨ +2 Bijih Emas & +1 Batu!', sfx: 'harvest', effect: { kind: 'sparkle', map: 'mine', tx, ty }, worldChanged: true };
+          const lvUp = addSkillXp(player, 'mining', 22);
+          return { ok: true, message: lvUp || `✨ +${2 + bonusOre} Bijih Emas & +1 Batu!${stairTxt}`, sfx: 'harvest', effect: { kind: 'sparkle', map: 'mine', tx, ty }, worldChanged: true };
+        }
+        if (node.kind === 'iridium') {
+          addItem(player, 'ore_iridium', 2 + bonusOre);
+          addItem(player, 'stone', 1);
+          const lvUp = addSkillXp(player, 'mining', 35);
+          return { ok: true, message: lvUp || `💜✨ +${2 + bonusOre} Bijih Iridium Langka!${stairTxt}`, sfx: 'harvest', effect: { kind: 'sparkle', map: 'mine', tx, ty }, worldChanged: true };
         }
         if (node.kind === 'gem') {
           const gid = node.gemId || 'gem_topaz';
           const gdef = ITEM_BY_ID[gid];
           addItem(player, gid, 1);
           addItem(player, 'stone', 1);
+          const lvUp = addSkillXp(player, 'mining', 28);
           return {
             ok: true,
-            message: `💎 Menemukan 1× ${gdef?.name || 'Permata'} berkilau! ✨`,
+            message: lvUp || `💎 Menemukan 1× ${gdef?.name || 'Permata'} berkilau! ✨${stairTxt}`,
             sfx: 'harvest',
             effect: { kind: 'sparkle', map: 'mine', tx, ty },
             worldChanged: true,
@@ -1922,16 +3070,17 @@ export function useActiveItemAt(
         }
         // Regular mine rock
         addItem(player, 'stone', 2);
-        let msg = '+2 Batu Tambang 🪨';
+        const lvUp = addSkillXp(player, 'mining', 6);
+        let msg = `+2 Batu Tambang 🪨${stairTxt}`;
         if (rng() < 0.22) {
           addItem(player, 'ore_copper', 1);
-          msg = '+2 Batu & +1 Bijih Tembaga! ⛏️';
+          msg = `+2 Batu & +1 Bijih Tembaga! ⛏️${stairTxt}`;
         }
-        return { ok: true, message: msg, sfx: 'chop', effect: { kind: 'stone', map: 'mine', tx, ty }, worldChanged: true };
+        return { ok: true, message: lvUp || msg, sfx: 'chop', effect: { kind: 'stone', map: 'mine', tx, ty }, worldChanged: true };
       }
       return { ok: true, sfx: 'chop', effect: { kind: 'stone', map: 'mine', tx, ty }, worldChanged: true };
     }
-    return { ok: false, message: 'Gunakan Beliung (Slot 4) untuk menambang batu, bijih & permata di Gua Tambang ⛏️', sfx: 'ui_no' };
+    return { ok: false, message: 'Gunakan Beliung untuk menambang, Pedang untuk melawan monster, atau Bom Tambang ⛏️⚔️', sfx: 'ui_no' };
   }
 
   // House interior Furniture placement & pickup!
@@ -1970,26 +3119,77 @@ export function useActiveItemAt(
     return { ok: false, message: 'Pilih furnitur untuk mendekorasi Rumah Kita, atau pakai alat di Kebun/Tambang.', sfx: 'ui_no' };
   }
 
-  if (mapId !== 'farm') {
+  // Farming logic shared cleanly across Farm & Greenhouse!
+  if (mapId !== 'farm' && mapId !== 'greenhouse') {
     if (item.category === 'furniture') {
       return { ok: false, message: 'Furnitur hanya bisa dipasang di dalam Rumah Kita 🏡', sfx: 'ui_no' };
     }
-    return { ok: false, message: 'Alat & benda kebun hanya bisa digunakan di Kebun Kita.', sfx: 'ui_no' };
+    return { ok: false, message: 'Alat & benda kebun hanya bisa digunakan di Kebun Kita atau Rumah Kaca.', sfx: 'ui_no' };
   }
 
   if (item.category === 'furniture') {
     return { ok: false, message: 'Masuk ke dalam Rumah Kita untuk memasang furnitur ini 🏡', sfx: 'ui_no' };
   }
 
-  const obs = world.obstacles[key];
-  const placed = world.placedObjects?.[key];
-  const plot = world.plots[key];
+  const plotsMap = getPlotsMap(world, mapId);
+  const obs = mapId === 'farm' ? world.obstacles[key] : undefined;
+  const placed = mapId === 'farm' ? world.placedObjects?.[key] : undefined;
+  const plot = plotsMap[key];
 
-  // Place craftable farm objects (Sprinkler, Shared Chest, Fence, Lantern, Furnace, Artisan Machines)!
+  // Plant Fruit Tree Sapling on Farm grass!
+  if (item.category === 'sapling' && item.treeKind) {
+    if (mapId !== 'farm') {
+      return { ok: false, message: 'Bibit Pohon Buah hanya bisa ditanam di tanah rumput Kebun Kita 🌳', sfx: 'ui_no' };
+    }
+    const isPortal = map.portals.some((p) => p.tx === tx && p.ty === ty);
+    if (obs || placed || plot?.tilled || world.fruitTrees?.[key] || !map.tillable[ty][tx] || map.solid[ty][tx] || isPortal) {
+      return { ok: false, message: 'Tanam Bibit Pohon Buah di petak rumput kosong (belum dicangkul).', sfx: 'ui_no' };
+    }
+    if (!removeItemFromSlot(player, player.selectedSlot, 1)) return { ok: false };
+    world.fruitTrees[key] = {
+      kind: item.treeKind,
+      daysGrown: 0,
+      stage: 0,
+      fruitReady: false,
+      daysSinceFruit: 0,
+    };
+    addSkillXp(player, 'farming', 8);
+    return {
+      ok: true,
+      message: `🌱 Menanam ${FRUIT_TREES[item.treeKind].name}! Akan dewasa dalam 6 hari & berbuah permanen!`,
+      sfx: 'grass',
+      effect: { kind: 'leaf', map: 'farm', tx, ty },
+      worldChanged: true,
+    };
+  }
+
+  // Apply Fertilizer (Pupuk Subur) on tilled plot (Farm OR Greenhouse)!
+  if (item.id === 'fertilizer') {
+    if (!plot?.tilled) {
+      return { ok: false, message: 'Cangkul tanah dulu sebelum menabur Pupuk Subur!', sfx: 'ui_no' };
+    }
+    if (plot.fertilized) {
+      return { ok: false, message: 'Petak ini sudah diberi Pupuk Subur ✨', sfx: 'ui_no' };
+    }
+    if (!removeItemFromSlot(player, player.selectedSlot, 1)) return { ok: false };
+    plot.fertilized = true;
+    return {
+      ok: true,
+      message: '✨ Menaburkan Pupuk Subur! Peluang panen ⭐ Perak & 🌟 Emas meningkat drastis!',
+      sfx: 'grass',
+      effect: { kind: 'sparkle', map: mapId, tx, ty },
+      worldChanged: true,
+    };
+  }
+
+  // Place craftable farm objects (Farm only)
   if (item.category === 'placeable' && item.placeKind) {
+    if (mapId !== 'farm') {
+      return { ok: false, message: 'Benda kebun hanya bisa dipasang di Kebun Kita.', sfx: 'ui_no' };
+    }
     const isPortal = map.portals.some((p) => p.tx === tx && p.ty === ty);
     const isDoorFront = tx === 7 && ty === 7;
-    if (obs || placed || map.solid[ty][tx] || map.water[ty][tx] || isPortal || isDoorFront) {
+    if (obs || placed || world.fruitTrees?.[key] || map.solid[ty][tx] || map.water[ty][tx] || isPortal || isDoorFront) {
       return { ok: false, message: 'Petak ini tidak kosong untuk memasang benda.', sfx: 'ui_no' };
     }
     if (plot?.cropId) {
@@ -2015,7 +3215,7 @@ export function useActiveItemAt(
   }
 
   // Pick up placed objects with Axe or Pickaxe
-  if ((item.id === 'axe' || item.id === 'pickaxe') && placed) {
+  if ((item.id === 'axe' || item.id === 'pickaxe') && placed && mapId === 'farm') {
     if (placed.kind === 'chest') {
       const ch = world.chests?.[key] || [];
       if (ch.some((s) => s !== null)) {
@@ -2040,9 +3240,9 @@ export function useActiveItemAt(
     const validTargets = targets.filter(([cx, cy]) => {
       if (!isInBounds(map, cx, cy)) return false;
       const ck = tileKey(cx, cy);
-      if (world.obstacles[ck] || world.placedObjects?.[ck]) return false;
+      if (mapId === 'farm' && (world.obstacles[ck] || world.placedObjects?.[ck] || world.fruitTrees?.[ck])) return false;
       if (!map.tillable[cy][cx] || map.solid[cy][cx]) return false;
-      if (world.plots[ck]?.tilled) return false;
+      if (plotsMap[ck]?.tilled) return false;
       return true;
     });
 
@@ -2056,19 +3256,20 @@ export function useActiveItemAt(
     if (player.energy < 2) return { ok: false, message: 'Energi habis! Makan bekal atau tidur dulu.', sfx: 'ui_no' };
     player.energy -= 2;
     for (const [cx, cy] of validTargets) {
-      world.plots[tileKey(cx, cy)] = {
+      plotsMap[tileKey(cx, cy)] = {
         tilled: true,
-        watered: world.weather === 'hujan',
+        watered: mapId === 'farm' && world.weather === 'hujan',
         daysGrown: 0,
         stage: 0,
         ripe: false,
       };
     }
+    const lvUp = addSkillXp(player, 'farming', validTargets.length * 2);
     return {
       ok: true,
-      message: validTargets.length > 1 ? `Mencangkul ${validTargets.length} petak sekaligus! ✨` : undefined,
+      message: lvUp || (validTargets.length > 1 ? `Mencangkul ${validTargets.length} petak sekaligus! ✨` : undefined),
       sfx: 'hoe',
-      effect: { kind: 'dirt', map: 'farm', tx, ty },
+      effect: { kind: 'dirt', map: mapId, tx, ty },
       worldChanged: true,
     };
   }
@@ -2076,18 +3277,18 @@ export function useActiveItemAt(
   if (item.id === 'watering_can') {
     const canLv = player.toolLevels?.watering_can || 0;
     const targets = getToolTargetTiles(player.dir, tx, ty, canLv);
-    const tilledTargets = targets.filter(([cx, cy]) => isInBounds(map, cx, cy) && world.plots[tileKey(cx, cy)]?.tilled);
+    const tilledTargets = targets.filter(([cx, cy]) => isInBounds(map, cx, cy) && plotsMap[tileKey(cx, cy)]?.tilled);
     if (tilledTargets.length === 0) {
       return { ok: false, message: 'Cangkul tanah dulu sebelum menyiram.', sfx: 'ui_no' };
     }
-    if (player.waterLevel <= 0) return { ok: false, message: 'Air habis! Isi ulang di kolam atau sumur desa 💧', sfx: 'ui_no' };
+    if (player.waterLevel <= 0) return { ok: false, message: 'Air habis! Isi ulang di kolam, bak air, atau sumur desa 💧', sfx: 'ui_no' };
     if (player.energy < 1) return { ok: false, message: 'Energi habis! Istirahat atau makan dulu.', sfx: 'ui_no' };
     player.energy -= 1;
 
     let wateredCount = 0;
     for (const [cx, cy] of tilledTargets) {
       if (player.waterLevel <= 0) break;
-      const p = world.plots[tileKey(cx, cy)];
+      const p = plotsMap[tileKey(cx, cy)];
       if (p) {
         if (!p.watered || tilledTargets.length === 1) {
           p.watered = true;
@@ -2097,58 +3298,63 @@ export function useActiveItemAt(
       }
     }
     if (wateredCount === 0 && tilledTargets.length > 0) {
-      // Already wet plots in AoE -> still play splash feedback without draining extra water
-      return { ok: true, sfx: 'water', effect: { kind: 'water', map: 'farm', tx, ty }, worldChanged: true };
+      return { ok: true, sfx: 'water', effect: { kind: 'water', map: mapId, tx, ty }, worldChanged: true };
     }
+    const lvUp = addSkillXp(player, 'farming', Math.max(1, wateredCount) * 2);
     return {
       ok: true,
-      message: wateredCount > 1 ? `Menyiram ${wateredCount} petak sekaligus! 💧✨` : undefined,
+      message: lvUp || (wateredCount > 1 ? `Menyiram ${wateredCount} petak sekaligus! 💧✨` : undefined),
       sfx: 'water',
-      effect: { kind: 'water', map: 'farm', tx, ty },
+      effect: { kind: 'water', map: mapId, tx, ty },
       worldChanged: true,
     };
   }
 
-  if (item.id === 'axe') {
+  if (item.id === 'axe' && mapId === 'farm') {
     if (!obs || (obs.kind !== 'tree' && obs.kind !== 'stump')) return { ok: false };
     if (player.energy < 3) return { ok: false, message: 'Energi tidak cukup untuk menebang.', sfx: 'ui_no' };
     player.energy -= 3;
     obs.hp -= 1 + (player.toolLevels?.axe || 0);
     if (obs.hp <= 0) {
-      const yieldWood = obs.kind === 'tree' ? 4 : 2;
+      const fLv = getSkillLevel(player, 'foraging');
+      const extraWood = fLv >= 3 && rng() < 0.2 ? 1 : 0;
+      const yieldWood = (obs.kind === 'tree' ? 4 : 2) + extraWood;
       if (obs.kind === 'tree') world.obstacles[key] = { kind: 'stump', hp: 2 };
       else delete world.obstacles[key];
       addItem(player, 'wood', yieldWood);
-      return { ok: true, message: `+${yieldWood} Kayu 🪵`, sfx: 'chop', effect: { kind: 'wood', map: 'farm', tx, ty }, worldChanged: true };
+      const lvUp = addSkillXp(player, 'foraging', 8);
+      return { ok: true, message: lvUp || `+${yieldWood} Kayu 🪵`, sfx: 'chop', effect: { kind: 'wood', map: 'farm', tx, ty }, worldChanged: true };
     }
     return { ok: true, sfx: 'chop', effect: { kind: 'wood', map: 'farm', tx, ty }, worldChanged: true };
   }
 
   if (item.id === 'pickaxe') {
-    if (obs?.kind === 'rock') {
+    if (mapId === 'farm' && obs?.kind === 'rock') {
       if (player.energy < 3) return { ok: false, message: 'Energi tidak cukup untuk memecah batu.', sfx: 'ui_no' };
       player.energy -= 3;
       obs.hp -= 1 + (player.toolLevels?.pickaxe || 0);
       if (obs.hp <= 0) {
         delete world.obstacles[key];
         addItem(player, 'stone', 2);
-        return { ok: true, message: '+2 Batu 🪨', sfx: 'chop', effect: { kind: 'stone', map: 'farm', tx, ty }, worldChanged: true };
+        const lvUp = addSkillXp(player, 'mining', 5);
+        return { ok: true, message: lvUp || '+2 Batu 🪨', sfx: 'chop', effect: { kind: 'stone', map: 'farm', tx, ty }, worldChanged: true };
       }
       return { ok: true, sfx: 'chop', effect: { kind: 'stone', map: 'farm', tx, ty }, worldChanged: true };
     }
     if (plot && plot.tilled && !plot.cropId) {
-      delete world.plots[key];
-      return { ok: true, sfx: 'hoe', effect: { kind: 'dirt', map: 'farm', tx, ty }, worldChanged: true };
+      delete plotsMap[key];
+      return { ok: true, sfx: 'hoe', effect: { kind: 'dirt', map: mapId, tx, ty }, worldChanged: true };
     }
     return { ok: false };
   }
 
-  if (item.id === 'sickle') {
+  if (item.id === 'sickle' && mapId === 'farm') {
     if (obs?.kind === 'weed') {
       if (player.energy < 1) return { ok: false, message: 'Energi habis!', sfx: 'ui_no' };
       player.energy -= 1;
       delete world.obstacles[key];
       addItem(player, 'fiber', 1);
+      const lvUp = addSkillXp(player, 'foraging', 3);
       let msg = '+1 Serat Rumput 🌿';
       if (rng() < 0.3) {
         const seasonalSeed =
@@ -2164,7 +3370,7 @@ export function useActiveItemAt(
         addItem(player, seasonalSeed, 1);
         msg = `Dapat Serat & 1 ${ITEM_BY_ID[seasonalSeed].name} gratis! 🌱`;
       }
-      return { ok: true, message: msg, sfx: 'grass', effect: { kind: 'leaf', map: 'farm', tx, ty }, worldChanged: true };
+      return { ok: true, message: lvUp || msg, sfx: 'grass', effect: { kind: 'leaf', map: 'farm', tx, ty }, worldChanged: true };
     }
     return { ok: false };
   }
@@ -2172,8 +3378,9 @@ export function useActiveItemAt(
   if (item.category === 'seed' && item.cropId) {
     const crop = CROP_BY_ID[item.cropId];
     if (!crop) return { ok: false };
-    if (!crop.seasons.includes(world.season)) {
-      return { ok: false, message: `${crop.name} hanya bisa ditanam di ${crop.seasons.join(' / ')}!`, sfx: 'ui_no' };
+    // Greenhouse allows planting crops from ANY season!
+    if (mapId !== 'greenhouse' && !crop.seasons.includes(world.season)) {
+      return { ok: false, message: `${crop.name} hanya bisa ditanam di ${crop.seasons.join(' / ')} (atau di Rumah Kaca)!`, sfx: 'ui_no' };
     }
     if (!plot?.tilled) return { ok: false, message: 'Cangkul tanah dulu sebelum menanam benih!', sfx: 'ui_no' };
     if (plot.cropId) return { ok: false, message: 'Sudah ada tanaman di petak ini.', sfx: 'ui_no' };
@@ -2184,9 +3391,14 @@ export function useActiveItemAt(
     plot.ripe = false;
     return {
       ok: true,
-      message: world.weather === 'hujan' ? `Menanam ${crop.name}! Hujan langsung menyiramnya 🌧️` : `Menanam ${crop.name}! Jangan lupa disiram 💧`,
+      message:
+        mapId === 'greenhouse'
+          ? `🌿 Menanam ${crop.name} di Rumah Kaca! Jangan lupa disiram 💧`
+          : world.weather === 'hujan'
+            ? `Menanam ${crop.name}! Hujan langsung menyiramnya 🌧️`
+            : `Menanam ${crop.name}! Jangan lupa disiram 💧`,
       sfx: 'grass',
-      effect: { kind: 'leaf', map: 'farm', tx, ty },
+      effect: { kind: 'leaf', map: mapId, tx, ty },
       worldChanged: true,
     };
   }
@@ -2197,16 +3409,38 @@ export function useActiveItemAt(
 export function eatSlot(world: WorldState, playerId: string, slotIndex: number): ActionResult {
   const player = world.players[playerId];
   if (!player) return { ok: false };
+  migrateWorldState(world);
   const slot = player.inventory[slotIndex];
   if (!slot) return { ok: false };
   const def = ITEM_BY_ID[slot.itemId];
-  if (!def || !def.energyRestore) return { ok: false, message: 'Item ini tidak bisa dimakan.', sfx: 'ui_no' };
-  if (player.energy >= player.maxEnergy) return { ok: false, message: 'Energimu sudah penuh!', sfx: 'ui_no' };
+  if (!def || (!def.energyRestore && !def.hpRestore)) {
+    return { ok: false, message: 'Item ini tidak bisa dimakan.', sfx: 'ui_no' };
+  }
+  const needEnergy = player.energy < player.maxEnergy;
+  const needHp = player.hp < player.maxHp;
+  if (!needEnergy && !needHp) {
+    return { ok: false, message: 'Energi & HP-mu sudah penuh!', sfx: 'ui_no' };
+  }
+  const q: ItemQuality = slot.quality || 0;
+  const qMult = q === 2 ? 1.4 : q === 1 ? 1.2 : 1;
   if (!removeItemFromSlot(player, slotIndex, 1)) return { ok: false };
-  const before = player.energy;
-  player.energy = Math.min(player.maxEnergy, player.energy + def.energyRestore);
-  const gained = player.energy - before;
-  return { ok: true, message: `Makan ${def.name} (+${gained} energi) ✨`, sfx: 'harvest', worldChanged: true };
+  const beforeE = player.energy;
+  const beforeHp = player.hp;
+  const eAdd = Math.round((def.energyRestore || 0) * qMult);
+  const hpAdd = Math.round((def.hpRestore ?? Math.round((def.energyRestore || 0) * 0.5)) * qMult);
+  player.energy = Math.min(player.maxEnergy, player.energy + eAdd);
+  player.hp = Math.min(player.maxHp, player.hp + hpAdd);
+  const gainedE = player.energy - beforeE;
+  const gainedHp = player.hp - beforeHp;
+  const parts: string[] = [];
+  if (gainedE > 0) parts.push(`+${gainedE}⚡`);
+  if (gainedHp > 0) parts.push(`+${gainedHp}❤️`);
+  return {
+    ok: true,
+    message: `Makan ${def.name}${getQualityLabel(q)} (${parts.join(' & ')}) ✨`,
+    sfx: 'harvest',
+    worldChanged: true,
+  };
 }
 
 export function buyFromShop(world: WorldState, playerId: string, itemId: string, qty: number): ActionResult {
@@ -2227,14 +3461,21 @@ export function sellToShop(world: WorldState, playerId: string, slotIndex: numbe
   const slot = player.inventory[slotIndex];
   if (!slot || qty <= 0) return { ok: false };
   const def = ITEM_BY_ID[slot.itemId];
-  if (!def || def.category === 'tool' || def.sellPrice <= 0) {
+  if (!def || def.category === 'tool' || def.category === 'weapon' || def.sellPrice <= 0) {
     return { ok: false, message: 'Item ini tidak bisa dijual.', sfx: 'ui_no' };
   }
   const actualQty = Math.min(qty, slot.qty);
+  const q: ItemQuality = slot.quality || 0;
   if (!removeItemFromSlot(player, slotIndex, actualQty)) return { ok: false };
-  const earned = def.sellPrice * actualQty;
+  const unitPrice = getItemSellPrice(def.id, q);
+  const earned = unitPrice * actualQty;
   world.gold += earned;
-  return { ok: true, message: `Terjual ${actualQty}× ${def.name} (+${earned}g ke uang bersama)`, sfx: 'coin', worldChanged: true };
+  return {
+    ok: true,
+    message: `Terjual ${actualQty}× ${def.name}${getQualityLabel(q)} (+${earned}g ke uang bersama)`,
+    sfx: 'coin',
+    worldChanged: true,
+  };
 }
 
 export function shipItem(world: WorldState, playerId: string, slotIndex: number, qty: number): ActionResult {
@@ -2243,13 +3484,20 @@ export function shipItem(world: WorldState, playerId: string, slotIndex: number,
   const slot = player.inventory[slotIndex];
   if (!slot || qty <= 0) return { ok: false };
   const def = ITEM_BY_ID[slot.itemId];
-  if (!def || def.category === 'tool' || def.sellPrice <= 0) {
+  if (!def || def.category === 'tool' || def.category === 'weapon' || def.sellPrice <= 0) {
     return { ok: false, message: 'Alat tidak bisa dimasukkan ke Kotak Kirim.', sfx: 'ui_no' };
   }
   const actualQty = Math.min(qty, slot.qty);
+  const q: ItemQuality = slot.quality || 0;
   if (!removeItemFromSlot(player, slotIndex, actualQty)) return { ok: false };
-  world.shippingBin[def.id] = (world.shippingBin[def.id] || 0) + actualQty;
-  return { ok: true, message: `Memasukkan ${actualQty}× ${def.name} ke Kotak Kirim 📦`, sfx: 'ui_ok', worldChanged: true };
+  const binKey = q > 0 ? `${def.id}@q${q}` : def.id;
+  world.shippingBin[binKey] = (world.shippingBin[binKey] || 0) + actualQty;
+  return {
+    ok: true,
+    message: `Memasukkan ${actualQty}× ${def.name}${getQualityLabel(q)} ke Kotak Kirim 📦`,
+    sfx: 'ui_ok',
+    worldChanged: true,
+  };
 }
 
 export function giftItemToPartner(world: WorldState, fromId: string, toId: string, slotIndex: number): ActionResult {
@@ -2259,12 +3507,15 @@ export function giftItemToPartner(world: WorldState, fromId: string, toId: strin
   const slot = from.inventory[slotIndex];
   if (!slot) return { ok: false, message: 'Pilih item dulu untuk diberikan ke pasangan.', sfx: 'ui_no' };
   const def = ITEM_BY_ID[slot.itemId];
-  if (!def || def.category === 'tool') return { ok: false, message: 'Alat pribadi tidak bisa diberikan.', sfx: 'ui_no' };
-  if (!addItem(to, def.id, 1)) return { ok: false, message: `Tas ${to.name} sedang penuh!`, sfx: 'ui_no' };
+  if (!def || def.category === 'tool' || def.category === 'weapon') {
+    return { ok: false, message: 'Alat & senjata pribadi tidak bisa diberikan.', sfx: 'ui_no' };
+  }
+  const q: ItemQuality = slot.quality || 0;
+  if (!addItem(to, def.id, 1, q)) return { ok: false, message: `Tas ${to.name} sedang penuh!`, sfx: 'ui_no' };
   removeItemFromSlot(from, slotIndex, 1);
   return {
     ok: true,
-    message: `${from.name} menghadiahkan ${def.name} untuk ${to.name}! 💝`,
+    message: `${from.name} menghadiahkan ${def.name}${getQualityLabel(q)} untuk ${to.name}! 💝`,
     sfx: 'emote',
     effect: { kind: 'heart', map: to.map, tx: Math.floor(to.x / TILE_SIZE), ty: Math.floor(to.y / TILE_SIZE) },
     worldChanged: true,
@@ -2291,7 +3542,7 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
   const prevSeason = world.season;
   const finishedDay = world.day;
 
-  // 1. Grow watered crops
+  // 1. Grow watered crops (Farm & Greenhouse!)
   for (const plot of Object.values(world.plots)) {
     if (plot.cropId && plot.watered) {
       plot.daysGrown += 1;
@@ -2301,17 +3552,51 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
     }
     plot.watered = false;
   }
+  for (const plot of Object.values(world.greenhousePlots)) {
+    if (plot.cropId && plot.watered) {
+      plot.daysGrown += 1;
+      const st = getCropStage(plot.cropId, plot.daysGrown);
+      plot.stage = st.stage;
+      plot.ripe = st.ripe;
+    }
+    plot.watered = false;
+  }
 
-  // 2. Process shipping bin
+  // 1b. Grow permanent Fruit Trees (6 days to mature -> fruit every 2 days!)
+  let ripeTreesCount = 0;
+  for (const tree of Object.values(world.fruitTrees)) {
+    if (tree.stage < 3) {
+      tree.daysGrown += 1;
+      tree.stage = tree.daysGrown >= 6 ? 3 : tree.daysGrown >= 4 ? 2 : tree.daysGrown >= 2 ? 1 : 0;
+      if (tree.stage === 3) {
+        tree.fruitReady = true;
+        tree.daysSinceFruit = 0;
+        ripeTreesCount++;
+      }
+    } else if (!tree.fruitReady) {
+      tree.daysSinceFruit += 1;
+      if (tree.daysSinceFruit >= 2) {
+        tree.fruitReady = true;
+        ripeTreesCount++;
+      }
+    } else {
+      ripeTreesCount++;
+    }
+  }
+
+  // 2. Process shipping bin (supports quality-tagged keys itemId@q1 / itemId@q2)
   const entries: ShippingEntry[] = [];
   let totalGold = 0;
   let shippedCount = 0;
-  for (const [itemId, qty] of Object.entries(world.shippingBin)) {
+  for (const [rawKey, qty] of Object.entries(world.shippingBin)) {
     if (qty <= 0) continue;
+    const [itemId, qPart] = rawKey.split('@q');
+    const quality: ItemQuality = qPart === '2' ? 2 : qPart === '1' ? 1 : 0;
     const def = ITEM_BY_ID[itemId];
     if (!def) continue;
-    entries.push({ itemId, qty, unitPrice: def.sellPrice });
-    totalGold += def.sellPrice * qty;
+    const unitPrice = getItemSellPrice(itemId, quality);
+    entries.push({ itemId, qty, unitPrice, quality });
+    totalGold += unitPrice * qty;
     shippedCount += qty;
   }
   world.gold += totalGold;
@@ -2327,7 +3612,7 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
   world.minutes = START_MINUTES;
   world.catPettedToday = false;
 
-  // Clear out-of-season crops on season transition
+  // Clear out-of-season Farm crops on season transition (Greenhouse crops NEVER wither!)
   if (seasonChanged) {
     for (const plot of Object.values(world.plots)) {
       if (plot.cropId && !CROP_BY_ID[plot.cropId]?.seasons.includes(world.season)) {
@@ -2335,6 +3620,7 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
         plot.daysGrown = 0;
         plot.stage = 0;
         plot.ripe = false;
+        plot.fertilized = false;
       }
     }
   }
@@ -2347,7 +3633,7 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
   const nextSy = getSeasonAndYear(world.day + 1);
   world.tomorrowWeather = rollWeatherForSeason(nextSy.season, rng);
 
-  // Auto-water on Rainy mornings, plus run all Sprinklers!
+  // Auto-water Farm on Rainy mornings, plus run all Sprinklers!
   if (world.weather === 'hujan') {
     for (const plot of Object.values(world.plots)) {
       if (plot.tilled) plot.watered = true;
@@ -2355,7 +3641,7 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
   }
   applySprinklers(world);
 
-  // 4. Reset NPC daily talk/gift, refresh daily quests, animals, mine & beach!
+  // 4. Reset NPC daily talk/gift, refresh daily quests, animals, mine, beach & forest!
   for (const fr of Object.values(world.friendships)) {
     fr.talkedToday = false;
     fr.giftedToday = false;
@@ -2368,7 +3654,12 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
     if (ready) animalProduced++;
   }
   world.mineNodes = generateMineNodes(world.mineFloor, rng);
+  world.mineStairKey = world.mineFloor < MAX_MINE_FLOOR ? pickMineStairKey(world.mineNodes, rng) : null;
+  world.mineStairRevealed = false;
+  world.mineMonsters = generateMineMonsters(world.mineFloor, world.mineNodes, rng);
   world.beachForage = generateBeachForage(rng);
+  world.forestNodes = generateForestNodes();
+  world.forestForage = generateForestForage(rng);
   world.couple.campfireUsedToday = false;
 
   world.quests = generateDailyQuests(world.day, world.quests);
@@ -2380,8 +3671,9 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
   if (bdays.length > 0) notes.push(`🎂 Besok ulang tahun ${bdays.map((b) => b.name).join(' & ')}!`);
   const ev = getCalendarEvent(world.day);
   if (ev) notes.push(`✨ Besok ${ev.title}!`);
-  if (world.weather === 'hujan') notes.push('🌧️ Besok hujan — semua tanaman tersiram otomatis!');
+  if (world.weather === 'hujan') notes.push('🌧️ Besok hujan — semua tanaman kebun tersiram otomatis!');
   if (animalProduced > 0) notes.push(`🥚 ${animalProduced} hewan ternak siap dipanen pagi ini!`);
+  if (ripeTreesCount > 0) notes.push(`🍎 ${ripeTreesCount} Pohon Buah siap dipetik!`);
 
   const summary: DaySummary = {
     dayFinished: finishedDay,
@@ -2405,7 +3697,10 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
     p.dir = 'left';
     p.moving = false;
     p.inBed = false;
-    p.maxEnergy = world.couple.married ? 115 : 100;
+    const combatLv = getSkillLevel(p, 'combat');
+    p.maxHp = 100 + (combatLv - 1) * 10;
+    p.hp = p.maxHp;
+    p.maxEnergy = 100 + (world.couple.married ? 15 : 0) + (world.picnicGazeboUnlocked ? 10 : 0);
     p.energy = passedOut ? Math.floor(p.maxEnergy * 0.5) : p.maxEnergy;
   });
 
@@ -2416,7 +3711,14 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
       const rx = 3 + Math.floor(rng() * (farm.width - 6));
       const ry = 4 + Math.floor(rng() * (farm.height - 6));
       const k = tileKey(rx, ry);
-      if (farm.tillable[ry]?.[rx] && !farm.solid[ry][rx] && !world.plots[k] && !world.obstacles[k] && !world.placedObjects[k]) {
+      if (
+        farm.tillable[ry]?.[rx] &&
+        !farm.solid[ry][rx] &&
+        !world.plots[k] &&
+        !world.obstacles[k] &&
+        !world.placedObjects[k] &&
+        !world.fruitTrees[k]
+      ) {
         world.obstacles[k] = { kind: 'weed', hp: 1 };
         break;
       }

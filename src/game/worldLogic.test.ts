@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { COOKING_RECIPES, VILLAGER_BY_ID, getSeasonalShopItems } from './catalog';
+import { COMMUNITY_BUNDLES, COOKING_RECIPES, VILLAGER_BY_ID, getSeasonalShopItems } from './catalog';
 import {
   acceptQuest,
   addItem,
+  addSkillXp,
   advanceDay,
+  attackMineMonsters,
   buyAnimal,
   buyFromShop,
   canMakeRecipe,
@@ -11,27 +13,37 @@ import {
   celebrateWedding,
   changeMineFloor,
   changePet,
+  changePlayerAvatar,
   chestDeposit,
   chestWithdraw,
   completeFestival,
   completeQuest,
+  contributeBundle,
   cookRecipe,
   countItem,
   craftRecipe,
+  craftSword,
   createInitialWorld,
+  damagePlayerInMine,
+  descendMineFloor,
   deserializeWorld,
+  doRomanticPicnic,
   eatSlot,
   ensurePlayerInWorld,
   formatClock,
   getFestivalInfo,
+  getItemSellPrice,
   getNpcHearts,
   getSeasonAndYear,
   getShopBuyPrice,
+  getSkillLevel,
   getVillagerScheduleTarget,
   giftItemToNpc,
   giftItemToPartner,
+  healInOnsen,
   interactAt,
   isTileSolid,
+  openMineChest,
   petAnimal,
   processArtisan,
   sellToShop,
@@ -41,9 +53,11 @@ import {
   talkToNpc,
   tickWorldClock,
   toggleSleep,
+  unlockForestManual,
   upgradeHouse,
   upgradeTool,
   useActiveItemAt,
+  useBombInMine,
 } from './worldLogic';
 
 describe('Our Village worldLogic', () => {
@@ -209,10 +223,12 @@ describe('Our Village worldLogic', () => {
     const world = createInitialWorld('host', 'Raka', 'Boy');
     const host = world.players.host;
 
-    // Schedule changes over time
+    // Schedule changes over time & across maps
     const budi = VILLAGER_BY_ID.pak_budi;
-    expect(getVillagerScheduleTarget(budi, 400).place).toBe('Depan Toko Benih');
-    expect(getVillagerScheduleTarget(budi, 1100).place).toBe('Dekat Sumur Desa');
+    expect(getVillagerScheduleTarget(budi, 400, world).place).toBe('Membuka Toko Benih');
+    const beachSched = getVillagerScheduleTarget(budi, 1100, world);
+    expect(beachSched.map).toBe('beach');
+    expect(beachSched.place).toBe('Menikmati Senja Pantai');
 
     // Talk grants +20 pts once per day
     const t1 = talkToNpc(world, 'host', 'pak_budi');
@@ -290,10 +306,11 @@ describe('Our Village worldLogic', () => {
       players: legacyPlayers,
     });
     const migrated = deserializeWorld(v1Raw);
-    expect(migrated?.version).toBe(4);
+    expect(migrated?.version).toBe(5);
     expect(Object.keys(migrated?.friendships || {}).length).toBe(6);
     expect((migrated?.quests || []).length).toBeGreaterThanOrEqual(5);
     expect(countItem(migrated!.players.host, 'fishing_rod')).toBe(1);
+    expect(countItem(migrated!.players.host, 'sword_wood')).toBe(1);
     expect(migrated?.placedObjects).toEqual({});
     expect(migrated?.chests).toEqual({});
     expect(migrated?.animals).toEqual([]);
@@ -302,6 +319,10 @@ describe('Our Village worldLogic', () => {
     expect(Object.keys(migrated?.mineNodes || {}).length).toBeGreaterThan(0);
     expect(Object.keys(migrated?.beachForage || {}).length).toBeGreaterThan(0);
     expect(migrated?.players.host.toolLevels.hoe).toBe(0);
+    expect(migrated?.players.host.skills.farming.level).toBe(1);
+    expect(migrated?.maxMineFloorUnlocked).toBe(1);
+    expect(migrated?.greenhouseUnlocked).toBe(false);
+    expect(migrated?.forestUnlocked).toBe(false);
   });
 
   it('supports v3 4-season rollover, seasonal planting rules, and rainy auto-watering', () => {
@@ -398,11 +419,15 @@ describe('Our Village worldLogic', () => {
     expect(countItem(host, 'fish_udang')).toBe(0);
     expect(countItem(host, 'fish_mas')).toBe(0);
 
-    // Crafting Sprinkler & Shared Chest
+    // Crafting Shared Chest works at Lv.1; Sprinkler requires Farming Lv.2 + bar_copper!
     addItem(host, 'wood', 20);
     addItem(host, 'stone', 10);
-    expect(craftRecipe(world, 'host', 'craft_sprinkler').ok).toBe(true);
+    addItem(host, 'bar_copper', 2);
     expect(craftRecipe(world, 'host', 'craft_chest').ok).toBe(true);
+    expect(craftRecipe(world, 'host', 'craft_sprinkler').ok).toBe(false); // locked at Farming Lv.1!
+    addSkillXp(host, 'farming', 120); // level up to Farming Lv.2
+    expect(getSkillLevel(host, 'farming')).toBeGreaterThanOrEqual(2);
+    expect(craftRecipe(world, 'host', 'craft_sprinkler').ok).toBe(true);
     expect(countItem(host, 'place_sprinkler')).toBe(1);
     expect(countItem(host, 'place_chest')).toBe(1);
   });
@@ -659,6 +684,231 @@ describe('Our Village worldLogic', () => {
     expect(fest.ok).toBe(true);
     expect(world.gold).toBe(gold0 + 300);
     expect(world.friendships.teh_mei.points).toBe(45);
+  });
+
+  it('supports v5 Star Quality (Silver/Gold), Fertilizer boost, and quality-multiplied shipping & selling', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    world.tomorrowWeather = 'cerah';
+    const host = world.players.host;
+
+    // Apply Pupuk Subur (fertilizer) on tilled plot (7,14) and plant lobak
+    addItem(host, 'fertilizer', 1);
+    host.selectedSlot = host.inventory.findIndex((s) => s?.itemId === 'fertilizer');
+    expect(useActiveItemAt(world, 'host', 'farm', 7, 14).ok).toBe(true);
+    expect(world.plots['7,14']?.fertilized).toBe(true);
+
+    host.selectedSlot = 6; // seed_lobak
+    expect(useActiveItemAt(world, 'host', 'farm', 7, 14).ok).toBe(true);
+
+    // Water & grow 2 days -> ripe
+    host.selectedSlot = 1;
+    for (let i = 0; i < 2; i++) {
+      world.daySummary = null;
+      useActiveItemAt(world, 'host', 'farm', 7, 14);
+      advanceDay(world, false, () => 0.9);
+    }
+    expect(world.plots['7,14']?.ripe).toBe(true);
+
+    // Low RNG with fertilizer produces Gold 🌟 quality (quality = 2, 1.5x sell price = 75g!)
+    world.daySummary = null;
+    const harv = useActiveItemAt(world, 'host', 'farm', 7, 14, () => 0.02);
+    expect(harv.ok).toBe(true);
+    const goldSlotIdx = host.inventory.findIndex((s) => s?.itemId === 'crop_lobak' && s.quality === 2);
+    expect(goldSlotIdx).toBeGreaterThanOrEqual(0);
+    expect(getItemSellPrice('crop_lobak', 2)).toBe(75);
+    expect(getItemSellPrice('crop_lobak', 1)).toBe(63);
+
+    // Ship Gold Lobak -> pays 75g on day summary!
+    expect(shipItem(world, 'host', goldSlotIdx, 1).ok).toBe(true);
+    const sum = advanceDay(world, false, () => 0.9);
+    expect(sum.totalGold).toBe(75);
+    expect(sum.entries[0]?.quality).toBe(2);
+  });
+
+  it('supports v5 Balai Desa 4 Bundles unlocking Greenhouse, Forest, Fruit Trees, +10 Energy & Sultan costume', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    ensurePlayerInWorld(world, 'guest', 'Nadia', 'Princess');
+    const host = world.players.host;
+
+    // Interacting with Balai Desa in village opens community_hall
+    const openHall = interactAt(world, 'host', 'village', 22, 5);
+    expect(openHall.openModal).toBe('community_hall');
+
+    // Bundle slot with minQuality=1 rejects Normal quality, accepts 3x Silver ⭐!
+    addItem(host, 'crop_stroberi', 3, 0);
+    expect(contributeBundle(world, 'host', 'farm_bundle', 'silver_crop').ok).toBe(false);
+    addItem(host, 'crop_stroberi', 3, 1);
+    expect(contributeBundle(world, 'host', 'farm_bundle', 'silver_crop').ok).toBe(true);
+
+    // Complete all 4 bundles cleanly!
+    for (const bundle of COMMUNITY_BUNDLES) {
+      for (const slot of bundle.slots) {
+        if (world.bundles[bundle.id].includes(slot.id)) continue;
+        addItem(host, slot.acceptedItemIds[0], slot.qty, slot.minQuality || 0);
+        const res = contributeBundle(world, 'host', bundle.id, slot.id);
+        expect(res.ok).toBe(true);
+      }
+    }
+
+    expect(world.greenhouseUnlocked).toBe(true);
+    expect(world.forestUnlocked).toBe(true);
+    expect(world.fruitTreesUnlocked).toBe(true);
+    expect(world.picnicGazeboUnlocked).toBe(true);
+    expect(world.players.host.maxEnergy).toBe(110);
+    expect(world.players.guest.maxEnergy).toBe(110);
+    expect(countItem(host, 'trophy_hall')).toBe(1);
+    expect(changePlayerAvatar(world, 'host', 'Sultan').ok).toBe(true);
+    expect(host.avatar).toBe('Sultan');
+  });
+
+  it('supports v5 Greenhouse all-season farming (survives Winter!) and permanent Fruit Trees', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    world.greenhouseUnlocked = true;
+    world.fruitTreesUnlocked = true;
+    const host = world.players.host;
+
+    // Fruit tree saplings appear in Pak Budi shop once unlocked
+    const shopIds = getSeasonalShopItems('Musim Semi', { fruitTreesUnlocked: true }).map((i) => i.id);
+    expect(shopIds).toContain('sapling_apple');
+
+    // Plant Spring seed_lobak inside Greenhouse during Winter (Day 85) -> grows & NEVER withers!
+    world.day = 85;
+    world.season = 'Musim Dingin';
+    host.selectedSlot = 0; // hoe
+    expect(useActiveItemAt(world, 'host', 'greenhouse', 5, 5).ok).toBe(true);
+    host.selectedSlot = 6; // seed_lobak
+    expect(useActiveItemAt(world, 'host', 'greenhouse', 5, 5).ok).toBe(true);
+    host.selectedSlot = 1; // watering_can
+    expect(useActiveItemAt(world, 'host', 'greenhouse', 5, 5).ok).toBe(true);
+
+    // Cross Winter -> Spring year rollover: greenhouse crop stays alive & grows!
+    world.day = 112;
+    advanceDay(world, false, () => 0.9);
+    world.daySummary = null;
+    expect(world.greenhousePlots['5,5']?.cropId).toBe('lobak');
+    expect(world.greenhousePlots['5,5']?.daysGrown).toBe(1);
+
+    // Plant Fruit Tree sapling on Farm grass (18, 15) -> 6 days to adult + fruit!
+    addItem(host, 'sapling_apple', 1);
+    host.selectedSlot = host.inventory.findIndex((s) => s?.itemId === 'sapling_apple');
+    expect(useActiveItemAt(world, 'host', 'farm', 18, 15).ok).toBe(true);
+    expect(world.fruitTrees['18,15']?.stage).toBe(0);
+
+    for (let d = 0; d < 6; d++) {
+      advanceDay(world, false, () => 0.9);
+      world.daySummary = null;
+    }
+    expect(world.fruitTrees['18,15']?.stage).toBe(3);
+    expect(world.fruitTrees['18,15']?.fruitReady).toBe(true);
+
+    // Pick Apple from Fruit Tree!
+    const pick = interactAt(world, 'host', 'farm', 18, 15, () => 0.9);
+    expect(pick.ok).toBe(true);
+    expect(countItem(host, 'fruit_apple')).toBe(1);
+    expect(world.fruitTrees['18,15']?.fruitReady).toBe(false);
+  });
+
+  it('supports v5 Gua Tambang 10 floors, staircase discovery, monster combat, bombs, swords & Floor 5/10 chests', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    world.gold = 2000;
+    const host = world.players.host;
+    host.map = 'mine';
+
+    // Progressive floor lock blocks jumping straight to Floor 5 when only Floor 1 is unlocked!
+    expect(changeMineFloor(world, 5, Math.random, true).ok).toBe(false);
+    expect(world.mineFloor).toBe(1);
+
+    // Descending via revealed staircase unlocks Floor 2!
+    world.mineStairKey = '8,8';
+    world.mineStairRevealed = true;
+    expect(descendMineFloor(world, 'host').ok).toBe(true);
+    expect(world.mineFloor).toBe(2);
+    expect(world.maxMineFloorUnlocked).toBe(2);
+
+    // Sword combat damages monsters & knockback works
+    expect(world.mineMonsters.length).toBeGreaterThan(0);
+    const mon = world.mineMonsters[0];
+    const mtx = Math.floor(mon.x / 16);
+    const mty = Math.floor(mon.y / 16);
+    const hpBefore = mon.hp;
+    const hit1 = attackMineMonsters(world, 'host', mtx, mty, 'sword_wood', () => 0.9);
+    expect(hit1.ok).toBe(true);
+    expect(mon.hp).toBeLessThan(hpBefore);
+
+    // Bomb 3x3 blast breaks rocks & hurts monsters
+    addItem(host, 'bomb', 1);
+    const nodesBefore = Object.keys(world.mineNodes).length;
+    const [bx, by] = Object.keys(world.mineNodes)[0].split(',').map(Number);
+    expect(useBombInMine(world, 'host', bx, by, () => 0.9).ok).toBe(true);
+    expect(Object.keys(world.mineNodes).length).toBeLessThan(nodesBefore);
+
+    // Forge Copper Sword at Kang Joko's Blacksmith
+    addItem(host, 'bar_copper', 4);
+    addItem(host, 'slime_gel', 3);
+    expect(craftSword(world, 'host', 'sword_copper').ok).toBe(true);
+    expect(countItem(host, 'sword_copper')).toBe(1);
+
+    // Floor 5 & Floor 10 Treasure Chests grant Steel Sword & Katana Bintang + KnightGold costume!
+    changeMineFloor(world, 5);
+    expect(openMineChest(world, 'host').ok).toBe(true);
+    expect(countItem(host, 'sword_steel')).toBe(1);
+
+    changeMineFloor(world, 10);
+    expect(openMineChest(world, 'host').ok).toBe(true);
+    expect(countItem(host, 'sword_star')).toBe(1);
+    expect(countItem(host, 'bar_iridium')).toBe(2);
+    expect(changePlayerAvatar(world, 'host', 'KnightGold').ok).toBe(true);
+
+    // Knocking player HP to 0 safely rescues them to House without losing tools
+    host.hp = 10;
+    const ko = damagePlayerInMine(world, 'host', 25);
+    expect(ko.ok).toBe(true);
+    expect(host.map).toBe('house');
+    expect(host.hp).toBe(host.maxHp);
+    expect(countItem(host, 'sword_star')).toBe(1);
+  });
+
+  it('supports v5 Secret Forest, Onsen healing, Hardwood chopping, Multi-map NPC fallback, Picnic buff & costumes', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    world.gold = 1000;
+    const host = world.players.host;
+
+    // Rino's Forest schedule (15:00+) falls back safely to village when Forest is still locked!
+    const rino = VILLAGER_BY_ID.rino;
+    const lockedTarget = getVillagerScheduleTarget(rino, 930, world);
+    expect(lockedTarget.map).not.toBe('forest');
+
+    // Manual forest unlock requires Axe Lv.2 + 500g
+    expect(unlockForestManual(world, 'host').ok).toBe(false);
+    host.toolLevels.axe = 2;
+    expect(unlockForestManual(world, 'host').ok).toBe(true);
+    expect(world.forestUnlocked).toBe(true);
+    expect(getVillagerScheduleTarget(rino, 930, world).map).toBe('forest');
+
+    // NinjaLeaf costume unlocks when Forest opens!
+    expect(changePlayerAvatar(world, 'host', 'NinjaLeaf').ok).toBe(true);
+
+    // Hardwood stump chopping yields hardwood + foraging XP
+    const stumpKey = Object.keys(world.forestNodes)[0];
+    const [sx, sy] = stumpKey.split(',').map(Number);
+    host.selectedSlot = 2; // axe Lv.2
+    useActiveItemAt(world, 'host', 'forest', sx, sy, () => 0.9);
+    useActiveItemAt(world, 'host', 'forest', sx, sy, () => 0.9);
+    expect(countItem(host, 'hardwood')).toBeGreaterThanOrEqual(2);
+
+    // Onsen restores both Energy & HP!
+    host.map = 'forest';
+    host.energy = 50;
+    host.hp = 60;
+    expect(healInOnsen(world, 'host').ok).toBe(true);
+    expect(host.energy).toBeGreaterThan(50);
+    expect(host.hp).toBeGreaterThan(60);
+
+    // Romantic Picnic consumes 1 snack, grants speed buff + Noble costume unlock!
+    expect(changePlayerAvatar(world, 'host', 'Noble').ok).toBe(false);
+    expect(doRomanticPicnic(world, 'host').ok).toBe(true);
+    expect(host.picnicBuffDay).toBe(world.day);
+    expect(changePlayerAvatar(world, 'host', 'Noble').ok).toBe(true);
   });
 });
 

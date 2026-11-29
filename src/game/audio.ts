@@ -317,6 +317,8 @@ class AudioManager {
       track = 'chill';
     } else if (mapId === 'village') {
       track = 'village';
+    } else if (mapId === 'forest') {
+      track = 'peaceful';
     } else if (mapId === 'beach') {
       track = minutes >= 960 ? 'peaceful' : 'sunny';
     } else if (minutes >= 960 || season === 'Musim Gugur') {
@@ -325,8 +327,9 @@ class AudioManager {
       track = 'sunny';
     }
 
-    // Update rain ambient layer (quiet underground inside Gua Tambang)
-    const wantRain = weather === 'hujan' && mapId !== 'mine' ? (mapId === 'house' ? 0.16 : 0.45) : 0;
+    // Update rain ambient layer (quiet underground inside Gua Tambang, cozy inside House/Greenhouse)
+    const wantRain =
+      weather === 'hujan' && mapId !== 'mine' ? (mapId === 'house' || mapId === 'greenhouse' ? 0.16 : 0.45) : 0;
     this.rainTargetVol = wantRain;
     if (wantRain > 0 && !this.muted) {
       this.ensureRainPlaying();

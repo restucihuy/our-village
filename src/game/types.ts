@@ -1,6 +1,6 @@
 import type { SfxName } from './audio';
 
-export type MapId = 'farm' | 'house' | 'village' | 'mine' | 'beach';
+export type MapId = 'farm' | 'house' | 'village' | 'mine' | 'beach' | 'forest' | 'greenhouse';
 export type Direction = 'down' | 'up' | 'left' | 'right';
 export type EmoteId = 'heart' | 'smile' | 'wave' | 'sleep' | 'cute';
 export type SeasonId = 'Musim Semi' | 'Musim Panas' | 'Musim Gugur' | 'Musim Dingin';
@@ -10,6 +10,8 @@ export type PlaceableKind =
   | 'sprinkler_super'
   | 'chest'
   | 'fence'
+  | 'fence_stone'
+  | 'path_stone'
   | 'lantern'
   | 'furnace'
   | 'mayo'
@@ -18,7 +20,12 @@ export type PlaceableKind =
 export type AnimalKind = 'chicken' | 'cow' | 'pig';
 export type PetKind = 'cat' | 'cat_black' | 'cat_white' | 'dog';
 export type UpgradeableToolId = 'hoe' | 'watering_can' | 'axe' | 'pickaxe';
-export type MineNodeKind = 'rock' | 'copper' | 'iron' | 'gold' | 'gem';
+export type MineNodeKind = 'rock' | 'copper' | 'iron' | 'gold' | 'iridium' | 'gem';
+export type SkillId = 'farming' | 'mining' | 'fishing' | 'foraging' | 'combat';
+export type ItemQuality = 0 | 1 | 2; // 0=Normal, 1=Perak (1.25x), 2=Emas (1.5x)
+export type FruitTreeKind = 'apple' | 'orange' | 'peach';
+export type MonsterKind = 'slime' | 'slime_ice' | 'bat' | 'skull' | 'flam';
+export type BundleRoomId = 'farm_bundle' | 'mine_bundle' | 'fish_bundle' | 'love_bundle';
 
 export interface CropDef {
   id: string;
@@ -38,15 +45,29 @@ export interface CropDef {
 export interface ItemDef {
   id: string;
   name: string;
-  category: 'tool' | 'seed' | 'crop' | 'resource' | 'food' | 'fish' | 'placeable' | 'animal' | 'furniture';
+  category:
+    | 'tool'
+    | 'weapon'
+    | 'seed'
+    | 'sapling'
+    | 'crop'
+    | 'resource'
+    | 'food'
+    | 'fish'
+    | 'placeable'
+    | 'animal'
+    | 'furniture';
   icon: string;
   stackable: boolean;
   cropId?: string;
+  treeKind?: FruitTreeKind;
   seasons?: SeasonId[];
   placeKind?: PlaceableKind;
+  attackDamage?: number;
   buyPrice?: number;
   sellPrice: number;
   energyRestore?: number;
+  hpRestore?: number;
   description: string;
 }
 
@@ -69,15 +90,19 @@ export interface RecipeDef {
   id: string;
   outputId: string;
   outputQty: number;
+  reqSkill?: SkillId;
+  reqLevel?: number;
   ingredients: RecipeIngredient[];
 }
 
 export interface NpcScheduleStep {
   time: number;
+  map?: MapId;
   tx: number;
   ty: number;
   dir: Direction;
   place: string;
+  patrolRadius?: number;
 }
 
 export interface VillagerDef {
@@ -136,11 +161,13 @@ export interface QuestState {
 export interface InventorySlot {
   itemId: string;
   qty: number;
+  quality?: ItemQuality;
 }
 
 export interface PlotState {
   tilled: boolean;
   watered: boolean;
+  fertilized?: boolean;
   cropId?: string;
   daysGrown: number;
   stage: number; // 0..3
@@ -159,6 +186,14 @@ export interface PlacedObjectState {
   itemId: string;
 }
 
+export interface FruitTreeState {
+  kind: FruitTreeKind;
+  daysGrown: number;
+  stage: number; // 0..3 (3 = dewasa)
+  fruitReady: boolean;
+  daysSinceFruit: number;
+}
+
 export interface FarmAnimal {
   id: string;
   kind: AnimalKind;
@@ -174,6 +209,23 @@ export interface MineNodeState {
   kind: MineNodeKind;
   hp: number;
   gemId?: string;
+}
+
+export interface MineMonsterState {
+  id: string;
+  kind: MonsterKind;
+  x: number; // world px
+  y: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  damage: number;
+  dropId: string;
+}
+
+export interface ForestNodeState {
+  kind: 'hardwood_stump';
+  hp: number;
 }
 
 export interface BeachForageState {
@@ -215,6 +267,7 @@ export interface ShippingEntry {
   itemId: string;
   qty: number;
   unitPrice: number;
+  quality?: ItemQuality;
 }
 
 export interface DaySummary {
@@ -228,6 +281,19 @@ export interface DaySummary {
   eventNote?: string;
 }
 
+export interface SkillProgress {
+  xp: number;
+  level: number; // 1..10
+}
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  ts: number;
+}
+
 export interface PlayerProfile {
   id: string;
   name: string;
@@ -239,11 +305,15 @@ export interface PlayerProfile {
   moving: boolean;
   energy: number;
   maxEnergy: number;
+  hp: number;
+  maxHp: number;
   waterLevel: number;
   maxWater: number;
   selectedSlot: number;
   inventory: (InventorySlot | null)[];
   toolLevels: Record<UpgradeableToolId, number>; // 0=Dasar, 1=Tembaga, 2=Besi, 3=Emas
+  skills: Record<SkillId, SkillProgress>;
+  picnicBuffDay?: number;
   inBed: boolean;
 }
 
@@ -258,17 +328,32 @@ export interface WorldState {
   minutes: number;
   gold: number;
   plots: Record<string, PlotState>;
+  greenhousePlots: Record<string, PlotState>;
+  fruitTrees: Record<string, FruitTreeState>;
   obstacles: Record<string, ObstacleState>;
   placedObjects: Record<string, PlacedObjectState>; // key "x,y" on farm
   chests: Record<string, (InventorySlot | null)[]>; // key "x,y" on farm -> 18 slots
   animals: FarmAnimal[];
-  mineFloor: number; // 1..5
+  mineFloor: number; // 1..10
+  maxMineFloorUnlocked: number; // 1..10
   mineNodes: Record<string, MineNodeState>; // key "x,y" in current mine floor
+  mineStairKey: string | null;
+  mineStairRevealed: boolean;
+  mineMonsters: MineMonsterState[];
+  mineChestClaimedFloors: number[];
   beachForage: Record<string, BeachForageState>; // key "x,y" on beach
+  forestNodes: Record<string, ForestNodeState>; // key "x,y" in forest
+  forestForage: Record<string, BeachForageState>; // key "x,y" in forest
+  greenhouseUnlocked: boolean;
+  forestUnlocked: boolean;
+  fruitTreesUnlocked: boolean;
+  picnicGazeboUnlocked: boolean;
+  bundles: Record<BundleRoomId, string[]>;
+  picnicDoneDay?: number;
   houseLevel: 1 | 2;
   houseFurniture: Record<string, HouseFurnitureState>; // key "x,y" inside house
   couple: CoupleState;
-  shippingBin: Record<string, number>;
+  shippingBin: Record<string, number>; // key = itemId or "itemId@q1" / "itemId@q2"
   catPettedToday: boolean;
   friendships: Record<string, NpcFriendship>;
   quests: QuestState[];
@@ -277,6 +362,7 @@ export interface WorldState {
   totalShipped: number;
   totalFishCaught: number;
   totalMined: number;
+  totalMonstersSlain: number;
   metNpcIds: string[];
   daySummary: DaySummary | null;
   players: Record<string, PlayerProfile>;
@@ -307,23 +393,25 @@ export type ModalType =
   | 'artisan'
   | 'couple'
   | 'festival'
-  | 'mine';
+  | 'mine'
+  | 'community_hall';
 
 export interface ActionResult {
   ok: boolean;
   message?: string;
   sfx?: SfxName;
   effect?: {
-    kind: 'water' | 'dirt' | 'wood' | 'stone' | 'leaf' | 'sparkle' | 'heart';
+    kind: 'water' | 'dirt' | 'wood' | 'stone' | 'leaf' | 'sparkle' | 'heart' | 'slash' | 'bomb' | 'steam';
     map: MapId;
     tx: number;
     ty: number;
+    text?: string;
   };
   worldChanged?: boolean;
   openModal?: ModalType;
   chestKey?: string;
   artisanKind?: 'furnace' | 'mayo' | 'cheese' | 'jam';
-  startFishing?: { fishId: string; tx: number; ty: number };
+  startFishing?: { fishId: string; tx: number; ty: number; usedBait?: boolean };
   dialogue?: DialoguePayload;
 }
 
@@ -332,6 +420,7 @@ export type NetMessage =
   | { type: 'snapshot'; world: WorldState; hostId: string }
   | { type: 'move'; playerId: string; map: MapId; x: number; y: number; dir: Direction; moving: boolean; selectedSlot: number }
   | { type: 'emote'; playerId: string; emote: EmoteId }
+  | { type: 'chat'; playerId: string; text: string }
   | { type: 'swing'; playerId: string; itemId: string; dir: Direction; tx: number; ty: number }
   | { type: 'use_tile'; playerId: string; map: MapId; tx: number; ty: number; selectedSlot: number }
   | { type: 'interact'; playerId: string; map: MapId; tx: number; ty: number; selectedSlot: number }
@@ -339,7 +428,7 @@ export type NetMessage =
   | { type: 'gift_npc'; playerId: string; npcId: string; slotIndex: number }
   | { type: 'accept_quest'; playerId: string; questId: string }
   | { type: 'complete_quest'; playerId: string; questId: string }
-  | { type: 'catch_fish'; playerId: string; fishId: string }
+  | { type: 'catch_fish'; playerId: string; fishId: string; usedBait?: boolean }
   | { type: 'cook'; playerId: string; recipeId: string }
   | { type: 'craft'; playerId: string; recipeId: string }
   | { type: 'artisan'; playerId: string; recipeId: string }
@@ -348,8 +437,19 @@ export type NetMessage =
   | { type: 'buy_animal'; playerId: string; kind: AnimalKind; name: string }
   | { type: 'pet_animal'; playerId: string; animalId: string }
   | { type: 'upgrade_tool'; playerId: string; toolId: UpgradeableToolId }
+  | { type: 'craft_sword'; playerId: string; swordId: string }
   | { type: 'upgrade_house'; playerId: string }
   | { type: 'change_mine_floor'; playerId: string; floor: number }
+  | { type: 'descend_mine'; playerId: string }
+  | { type: 'open_mine_chest'; playerId: string }
+  | { type: 'attack_monster'; playerId: string; tx: number; ty: number; weaponId: string }
+  | { type: 'player_hit'; playerId: string; damage: number }
+  | { type: 'use_bomb'; playerId: string; tx: number; ty: number }
+  | { type: 'contribute_bundle'; playerId: string; bundleId: BundleRoomId; slotId: string }
+  | { type: 'unlock_forest_manual'; playerId: string }
+  | { type: 'onsen_heal'; playerId: string }
+  | { type: 'do_picnic'; playerId: string }
+  | { type: 'change_avatar'; playerId: string; avatar: string }
   | { type: 'send_love_letter'; playerId: string; text: string }
   | { type: 'change_pet'; playerId: string; petKind: PetKind; petName: string }
   | { type: 'celebrate_wedding'; playerId: string }

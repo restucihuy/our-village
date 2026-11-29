@@ -9,28 +9,40 @@
     { "id": "cook_jus_semangka", "outputId": "dish_jus_semangka", "outputQty": 1, "ingredients": [{ "itemId": "crop_semangka", "qty": 1 }] },
     { "id": "cook_teh_tulip", "outputId": "dish_teh_tulip", "outputQty": 1, "ingredients": [{ "itemId": "crop_tulip", "qty": 1 }, { "itemId": "snack_tea", "qty": 1 }] },
     { "id": "cook_omelet", "outputId": "dish_omelet", "outputQty": 1, "ingredients": [{ "itemId": "egg", "qty": 1 }, { "itemId": "art_cheese", "qty": 1 }] },
-    { "id": "cook_sate_cumi", "outputId": "dish_sate_cumi", "outputQty": 1, "ingredients": [{ "itemId": "fish_cumi", "qty": 1 }, { "itemId": "wood", "qty": 1 }] }
+    { "id": "cook_sate_cumi", "outputId": "dish_sate_cumi", "outputQty": 1, "ingredients": [{ "itemId": "fish_cumi", "qty": 1 }, { "itemId": "wood", "qty": 1 }] },
+    { "id": "cook_sup_jamur", "outputId": "dish_sup_jamur", "outputQty": 1, "ingredients": [{ "itemId": "mushroom_red", "qty": 1 }, { "itemId": "wild_berry", "qty": 1 }] },
+    { "id": "cook_pai_apel", "outputId": "dish_pai_apel", "outputQty": 1, "ingredients": [{ "itemId": "fruit_apple", "qty": 2 }] }
   ],
   "crafting": [
-    { "id": "craft_sprinkler", "outputId": "place_sprinkler", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 6 }, { "itemId": "stone", "qty": 4 }] },
-    { "id": "craft_sprinkler_super", "outputId": "place_sprinkler_super", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 8 }, { "itemId": "fiber", "qty": 4 }] },
     { "id": "craft_chest", "outputId": "place_chest", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 2 }] },
     { "id": "craft_fence", "outputId": "place_fence", "outputQty": 2, "ingredients": [{ "itemId": "wood", "qty": 3 }] },
     { "id": "craft_lantern", "outputId": "place_lantern", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 4 }, { "itemId": "stone", "qty": 2 }] },
-    { "id": "craft_furnace", "outputId": "place_furnace", "outputQty": 1, "ingredients": [{ "itemId": "stone", "qty": 10 }, { "itemId": "ore_copper", "qty": 2 }] },
-    { "id": "craft_mayo", "outputId": "place_mayo", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 8 }, { "itemId": "stone", "qty": 4 }, { "itemId": "bar_copper", "qty": 1 }] },
-    { "id": "craft_cheese", "outputId": "place_cheese", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 6 }, { "itemId": "bar_copper", "qty": 1 }] },
-    { "id": "craft_jam", "outputId": "place_jam", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 6 }] }
+    { "id": "craft_fertilizer", "outputId": "fertilizer", "outputQty": 2, "ingredients": [{ "itemId": "fiber", "qty": 3 }, { "itemId": "wood", "qty": 2 }] },
+    { "id": "craft_path_stone", "outputId": "place_path_stone", "outputQty": 4, "reqSkill": "foraging", "reqLevel": 2, "ingredients": [{ "itemId": "stone", "qty": 4 }] },
+    { "id": "craft_fence_stone", "outputId": "place_fence_stone", "outputQty": 2, "reqSkill": "foraging", "reqLevel": 2, "ingredients": [{ "itemId": "stone", "qty": 4 }] },
+    { "id": "craft_bait", "outputId": "bait", "outputQty": 4, "reqSkill": "fishing", "reqLevel": 2, "ingredients": [{ "itemId": "slime_gel", "qty": 1 }, { "itemId": "fiber", "qty": 2 }] },
+    { "id": "craft_furnace", "outputId": "place_furnace", "outputQty": 1, "reqSkill": "mining", "reqLevel": 2, "ingredients": [{ "itemId": "stone", "qty": 10 }, { "itemId": "ore_copper", "qty": 3 }] },
+    { "id": "craft_bomb", "outputId": "bomb", "outputQty": 2, "reqSkill": "mining", "reqLevel": 2, "ingredients": [{ "itemId": "ore_iron", "qty": 2 }, { "itemId": "slime_gel", "qty": 2 }] },
+    { "id": "craft_potion_heal", "outputId": "potion_heal", "outputQty": 1, "reqSkill": "foraging", "reqLevel": 2, "ingredients": [{ "itemId": "mushroom_red", "qty": 1 }, { "itemId": "wild_berry", "qty": 2 }, { "itemId": "slime_gel", "qty": 1 }] },
+    { "id": "craft_sprinkler", "outputId": "place_sprinkler", "outputQty": 1, "reqSkill": "farming", "reqLevel": 2, "ingredients": [{ "itemId": "wood", "qty": 6 }, { "itemId": "stone", "qty": 4 }, { "itemId": "bar_copper", "qty": 1 }] },
+    { "id": "craft_mayo", "outputId": "place_mayo", "outputQty": 1, "reqSkill": "farming", "reqLevel": 2, "ingredients": [{ "itemId": "wood", "qty": 8 }, { "itemId": "stone", "qty": 4 }, { "itemId": "bar_copper", "qty": 1 }] },
+    { "id": "craft_cheese", "outputId": "place_cheese", "outputQty": 1, "reqSkill": "farming", "reqLevel": 3, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 6 }, { "itemId": "bar_iron", "qty": 1 }] },
+    { "id": "craft_jam", "outputId": "place_jam", "outputQty": 1, "reqSkill": "farming", "reqLevel": 3, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 6 }, { "itemId": "bar_copper", "qty": 1 }] },
+    { "id": "craft_sprinkler_super", "outputId": "place_sprinkler_super", "outputQty": 1, "reqSkill": "farming", "reqLevel": 4, "ingredients": [{ "itemId": "bar_iron", "qty": 1 }, { "itemId": "bar_gold", "qty": 1 }, { "itemId": "stone", "qty": 6 }] }
   ],
   "artisan": [
     { "id": "smelt_copper", "outputId": "bar_copper", "outputQty": 1, "ingredients": [{ "itemId": "ore_copper", "qty": 3 }, { "itemId": "wood", "qty": 1 }] },
     { "id": "smelt_iron", "outputId": "bar_iron", "outputQty": 1, "ingredients": [{ "itemId": "ore_iron", "qty": 3 }, { "itemId": "wood", "qty": 1 }] },
-    { "id": "smelt_gold", "outputId": "bar_gold", "outputQty": 1, "ingredients": [{ "itemId": "ore_gold", "qty": 3 }, { "itemId": "wood", "qty": 1 }] },
+    { "id": "smelt_gold", "outputId": "bar_gold", "outputQty": 1, "ingredients": [{ "itemId": "ore_gold", "qty": 3 }, { "itemId": "wood", "qty": 2 }] },
+    { "id": "smelt_iridium", "outputId": "bar_iridium", "outputQty": 1, "ingredients": [{ "itemId": "ore_iridium", "qty": 3 }, { "itemId": "wood", "qty": 3 }] },
     { "id": "make_mayo", "outputId": "art_mayo", "outputQty": 1, "ingredients": [{ "itemId": "egg", "qty": 1 }] },
     { "id": "make_cheese", "outputId": "art_cheese", "outputQty": 1, "ingredients": [{ "itemId": "milk", "qty": 1 }] },
     { "id": "make_jam_stroberi", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_stroberi", "qty": 1 }] },
     { "id": "make_jam_semangka", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_semangka", "qty": 1 }] },
     { "id": "make_jam_labu", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_labu", "qty": 1 }] },
-    { "id": "make_jam_tomat", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_tomat", "qty": 1 }] }
+    { "id": "make_jam_tomat", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_tomat", "qty": 1 }] },
+    { "id": "make_jam_apple", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "fruit_apple", "qty": 1 }] },
+    { "id": "make_jam_orange", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "fruit_orange", "qty": 1 }] },
+    { "id": "make_jam_peach", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "fruit_peach", "qty": 1 }] }
   ]
 }

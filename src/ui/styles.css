@@ -1576,3 +1576,295 @@ html, body {
     height: 22px;
   }
 }
+
+/* ============================================================================
+   v5 Additions: HP Gauge, Quality Stars, Skills, Balai Desa, Chat, Minimap & Joystick
+   ============================================================================ */
+.gauge-fill-hp {
+  width: 100%;
+  background: linear-gradient(to top, #b91c1c, #fb7185);
+  transition: height 0.2s ease;
+}
+.mini-gauge-fill.hp {
+  background: linear-gradient(90deg, #dc2626, #fb7185);
+}
+
+.qual-star {
+  position: absolute;
+  bottom: 1px;
+  left: 2px;
+  font-size: 10px;
+  line-height: 1;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1px rgba(40, 20, 8, 0.85));
+}
+.hotbar .qual-star {
+  font-size: 9px;
+}
+
+.mode-tabs.four {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.skill-card {
+  padding: 10px;
+  border-radius: 9px;
+  border: 1px solid var(--wood-light);
+  background: #fff9eb;
+  margin-bottom: 8px;
+}
+.skill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.skill-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: #e5d1a8;
+  border: 1px solid var(--wood-mid);
+  overflow: hidden;
+  margin: 5px 0 6px;
+}
+.skill-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #f59e0b, #4ade80);
+  transition: width 0.2s ease;
+}
+.skill-perks {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.skill-perk-row.done {
+  color: #166534;
+  font-weight: 700;
+}
+
+.bundle-card {
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1.5px solid var(--wood-light);
+  background: #fff9eb;
+  margin-bottom: 7px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bundle-card.done {
+  border-color: var(--leaf);
+  background: #ecfdf5;
+}
+.bundle-card.ready {
+  border-color: #d97706;
+  background: #fffbeb;
+}
+.bundle-icons {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.bundle-icons img {
+  width: 26px;
+  height: 26px;
+}
+.bundle-reward-box {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1.5px dashed var(--wood-mid);
+  background: #fff5d6;
+  font-size: 12px;
+}
+
+.avatar-opt.locked {
+  opacity: 0.65;
+  filter: grayscale(0.45);
+  cursor: not-allowed;
+}
+
+.mine-floor-btn.locked {
+  opacity: 0.58;
+  cursor: not-allowed;
+  background: #efe3cb;
+}
+.mine-floor-btn.locked:hover {
+  background: #efe3cb;
+}
+
+/* Live Chat Box */
+.chat-panel {
+  position: fixed;
+  left: 12px;
+  bottom: 108px;
+  width: min(300px, calc(100vw - 24px));
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 34;
+}
+.chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--wood-dark);
+}
+.chat-log {
+  max-height: 112px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: rgba(255, 250, 238, 0.85);
+  border: 1px solid var(--wood-light);
+  font-size: 11px;
+}
+.chat-msg {
+  line-height: 1.35;
+  word-break: break-word;
+}
+.chat-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.chat-chip {
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--wood-mid);
+  background: #fff9eb;
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.chat-chip:hover {
+  background: #ffe4ee;
+}
+.chat-form {
+  display: flex;
+  gap: 5px;
+}
+.chat-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+/* Minimap Corner Widget */
+.minimap-box {
+  position: fixed;
+  right: 12px;
+  top: 12px;
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  z-index: 30;
+}
+.minimap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--wood-dark);
+}
+.minimap-canvas {
+  display: block;
+  width: 136px;
+  height: 98px;
+  border-radius: 6px;
+  border: 1.5px solid var(--wood-dark);
+  background: #1b2a1e;
+  image-rendering: pixelated;
+}
+.minimap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+/* Mobile Virtual Analog Joystick */
+.joystick-zone {
+  position: relative;
+  width: 98px;
+  height: 98px;
+  border-radius: 999px;
+  border: 2px solid rgba(75, 43, 24, 0.72);
+  background: rgba(253, 243, 220, 0.36);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 0 12px rgba(75, 43, 24, 0.16);
+}
+.joystick-knob {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 2px solid var(--wood-dark);
+  background: rgba(253, 243, 220, 0.84);
+  box-shadow: 0 2px 6px rgba(25, 12, 5, 0.32);
+  pointer-events: none;
+  transform: translate(0px, 0px);
+  transition: background-color 0.1s ease;
+}
+.joystick-zone.active .joystick-knob {
+  background: rgba(235, 111, 146, 0.9);
+}
+.touch-controls.mode-joystick .dpad {
+  display: none;
+}
+.touch-controls.mode-dpad .joystick-zone {
+  display: none;
+}
+
+@media (max-width: 960px) and (pointer: coarse), (max-height: 540px), (max-width: 760px) {
+  .minimap-box {
+    top: calc(40px + env(safe-area-inset-top, 0px));
+    left: calc(8px + env(safe-area-inset-left, 0px));
+    right: auto;
+    padding: 4px;
+  }
+  .minimap-canvas {
+    width: 108px;
+    height: 76px;
+  }
+  .chat-panel {
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(54px + env(safe-area-inset-bottom, 0px));
+    width: min(320px, calc(100vw - 18px));
+  }
+  .chat-log {
+    max-height: 76px;
+  }
+  .joystick-zone {
+    width: 88px;
+    height: 88px;
+  }
+  .joystick-knob {
+    width: 36px;
+    height: 36px;
+  }
+}
+

@@ -1,10 +1,21 @@
 import Phaser from 'phaser';
 import { resolveIcon } from '../data/iconData';
 import { audio } from './audio';
-import { AVATARS, CROP_BY_ID, ITEMS, ITEM_BY_ID, VILLAGERS } from './catalog';
+import { AVATARS, CROP_BY_ID, FRUIT_TREES, ITEMS, ITEM_BY_ID, MONSTER_DEFS, VILLAGERS } from './catalog';
 import type { GameController } from './GameController';
 import { TILE_SIZE, getMapDef, isInBounds } from './maps';
-import type { ActionResult, AnimalKind, Direction, EmoteId, MapId, PetKind, PlayerProfile, VillagerDef } from './types';
+import type {
+  ActionResult,
+  AnimalKind,
+  Direction,
+  EmoteId,
+  FruitTreeKind,
+  MapId,
+  MonsterKind,
+  PetKind,
+  PlayerProfile,
+  VillagerDef,
+} from './types';
 import {
   findCompletableQuestForNpc,
   getCalendarDay,
@@ -17,6 +28,7 @@ import {
 
 interface DynamicPlotVisual {
   soil: Phaser.GameObjects.Image;
+  fert?: Phaser.GameObjects.Arc;
   crop?: Phaser.GameObjects.Sprite;
   ripeBounce?: Phaser.Tweens.Tween;
 }
@@ -31,6 +43,31 @@ interface DynamicPlacedVisual {
   glow?: Phaser.GameObjects.Arc;
   glowInner?: Phaser.GameObjects.Arc;
   kind: string;
+}
+
+interface DynamicFruitTreeVisual {
+  container: Phaser.GameObjects.Container;
+  fruitDots: Phaser.GameObjects.Arc[];
+  stage: number;
+  kind: FruitTreeKind;
+  fruitReady: boolean;
+  tween?: Phaser.Tweens.Tween;
+}
+
+interface DynamicMonsterVisual {
+  id: string;
+  kind: MonsterKind;
+  spriteKey: string;
+  sprite: Phaser.GameObjects.Sprite;
+  shadow: Phaser.GameObjects.Ellipse;
+  hpBg: Phaser.GameObjects.Rectangle;
+  hpFill: Phaser.GameObjects.Rectangle;
+  dir: Direction;
+  patrolX: number;
+  patrolY: number;
+  nextPatrol: number;
+  lastHp: number;
+  hitFlashUntil: number;
 }
 
 interface DynamicAnimalVisual {
@@ -77,6 +114,8 @@ interface ActorVisual {
   swinging: boolean;
   emote?: Phaser.GameObjects.Image;
   emoteTimer?: Phaser.Time.TimerEvent;
+  chatText?: Phaser.GameObjects.Text;
+  chatTimer?: Phaser.Time.TimerEvent;
 }
 
 interface VillagerActor {
@@ -87,6 +126,13 @@ interface VillagerActor {
   badge: Phaser.GameObjects.Text;
   dir: Direction;
   facingUntil: number;
+  anchorKey: string;
+  path: { tx: number; ty: number }[];
+  goalTx: number;
+  goalTy: number;
+  nextStrollAt: number;
+  moodUntil: number;
+  moodEmoji: string;
 }
 
 const DIR_VEC: Record<Direction, [number, number]> = {
@@ -99,6 +145,8 @@ const DIR_VEC: Record<Direction, [number, number]> = {
 const IDLE_FRAME: Record<Direction, number> = { down: 0, up: 1, left: 2, right: 3 };
 const ACTION_FRAME: Record<Direction, number> = { down: 16, up: 17, left: 18, right: 19 };
 const ANIMAL_SHEETS = ['cat', 'cat_black', 'cat_white', 'dog', 'chicken', 'cow', 'pig'] as const;
+const MONSTER_SHEETS = ['Slime', 'Slime2', 'BlueBat', 'Skull', 'Flam'] as const;
+const NPC_MOOD_EMOJIS = ['🎵', '🌸', '✨', '☕', '☀️', '🍃'];
 
 export class VillageScene extends Phaser.Scene {
   public controller!: GameController;
@@ -108,9 +156,16 @@ export class VillageScene extends Phaser.Scene {
   private plotVisuals = new Map<string, DynamicPlotVisual>();
   private obstacleVisuals = new Map<string, DynamicObstacleVisual>();
   private placedVisuals = new Map<string, DynamicPlacedVisual>();
+  private fruitTreeVisuals = new Map<string, DynamicFruitTreeVisual>();
   private animalVisuals = new Map<string, DynamicAnimalVisual>();
   private mineNodeVisuals = new Map<string, DynamicSimpleVisual>();
+  private monsterVisuals = new Map<string, DynamicMonsterVisual>();
+  private mineStairContainer: Phaser.GameObjects.Container | null = null;
+  private mineStairVisualKey = '';
+  private mineChestVisual: DynamicSimpleVisual | null = null;
   private beachForageVisuals = new Map<string, DynamicSimpleVisual>();
+  private forestNodeVisuals = new Map<string, DynamicSimpleVisual>();
+  private forestForageVisuals = new Map<string, DynamicSimpleVisual>();
   private furnitureVisuals = new Map<string, DynamicSimpleVisual>();
   private ambientGlows: { outer: Phaser.GameObjects.Arc; inner: Phaser.GameObjects.Arc; phase: number; color: number }[] = [];
   private villagers = new Map<string, VillagerActor>();
@@ -144,10 +199,17 @@ export class VillageScene extends Phaser.Scene {
     g: Phaser.Input.Keyboard.Key;
   };
   private virtualDirs = new Set<Direction>();
+  private virtualVec = { x: 0, y: 0 };
   private inputBlocked = false;
   private portalCooldown = 0;
+  private stairCooldown = 0;
+  private playerInvulnUntil = 0;
+  private onsenHealAccum = 0;
+  private onsenSteamAccum = 0;
   private builtOnce = false;
   private builtHouseLevel: 1 | 2 = 1;
+  private builtForestUnlocked = false;
+  private builtGreenhouseUnlocked = false;
   private lastSyncedWorldRef: unknown = null;
 
   constructor() {
@@ -160,12 +222,30 @@ export class VillageScene extends Phaser.Scene {
 
   public setInputBlocked(blocked: boolean) {
     this.inputBlocked = blocked;
-    if (blocked) this.virtualDirs.clear();
+    if (blocked) {
+      this.virtualDirs.clear();
+      this.virtualVec = { x: 0, y: 0 };
+    }
   }
 
   public setVirtualDir(dir: Direction, pressed: boolean) {
     if (pressed) this.virtualDirs.add(dir);
     else this.virtualDirs.delete(dir);
+  }
+
+  public setVirtualVector(vx: number, vy: number) {
+    this.virtualVec = {
+      x: Math.max(-1, Math.min(1, vx)),
+      y: Math.max(-1, Math.min(1, vy)),
+    };
+  }
+
+  public getVillagerPositions(): { id: string; name: string; x: number; y: number }[] {
+    const out: { id: string; name: string; x: number; y: number }[] = [];
+    for (const va of this.villagers.values()) {
+      out.push({ id: va.def.id, name: va.def.name, x: va.sprite.x, y: va.sprite.y });
+    }
+    return out;
   }
 
   preload() {
@@ -199,6 +279,10 @@ export class VillageScene extends Phaser.Scene {
       this.load.spritesheet(ak, `assets/animals/${ak}.png`, { frameWidth: 16, frameHeight: 16 });
     }
 
+    for (const mk of MONSTER_SHEETS) {
+      this.load.spritesheet(`mon_${mk}`, `assets/monsters/${mk}.png`, { frameWidth: 16, frameHeight: 16 });
+    }
+
     for (const em of ['heart', 'smile', 'wave', 'sleep', 'cute'] as EmoteId[]) {
       this.load.image(`emote_${em}`, resolveIcon(`assets/emotes/${em}.png`));
     }
@@ -206,10 +290,12 @@ export class VillageScene extends Phaser.Scene {
     for (const item of ITEMS) {
       this.load.image(`item_${item.id}`, resolveIcon(item.icon));
     }
+    this.load.image('treasure_chest_icon', resolveIcon('assets/items/treasure_chest.png'));
   }
 
   create() {
     this.createCharacterAnimations();
+    this.createMonsterAnimations();
     for (const ak of ANIMAL_SHEETS) {
       if (!this.anims.exists(`${ak}_idle`)) {
         this.anims.create({
@@ -343,6 +429,28 @@ export class VillageScene extends Phaser.Scene {
     }
   }
 
+  private createMonsterAnimations() {
+    const dirs: { d: Direction; frames: number[] }[] = [
+      { d: 'down', frames: [0, 4, 8, 12] },
+      { d: 'up', frames: [1, 5, 9, 13] },
+      { d: 'left', frames: [2, 6, 10, 14] },
+      { d: 'right', frames: [3, 7, 11, 15] },
+    ];
+    for (const mk of MONSTER_SHEETS) {
+      for (const { d, frames } of dirs) {
+        const key = `mon_walk_${mk}_${d}`;
+        if (!this.anims.exists(key)) {
+          this.anims.create({
+            key,
+            frames: frames.map((frame) => ({ key: `mon_${mk}`, frame })),
+            frameRate: 6,
+            repeat: -1,
+          });
+        }
+      }
+    }
+  }
+
   private updateCameraZoom() {
     if (!this.cameras?.main) return;
     const w = this.scale.width;
@@ -388,19 +496,182 @@ export class VillageScene extends Phaser.Scene {
     this.ambientGlows.push({ outer, inner, phase: Math.random() * 6.28, color });
   }
 
+  private findNpcPath(
+    mapId: MapId,
+    startTx: number,
+    startTy: number,
+    goalTx: number,
+    goalTy: number
+  ): { tx: number; ty: number }[] {
+    const world = this.controller?.world;
+    const def = getMapDef(mapId, world);
+    if (!isInBounds(def, startTx, startTy) || !isInBounds(def, goalTx, goalTy)) return [];
+    if (startTx === goalTx && startTy === goalTy) return [];
+
+    // If exact goal is solid, snap to nearest walkable neighbor
+    let gtx = goalTx;
+    let gty = goalTy;
+    if (def.solid[gty]?.[gtx]) {
+      const dirs: [number, number][] = [[0, 1], [0, -1], [1, 0], [-1, 0], [1, 1], [-1, 1]];
+      for (const [dx, dy] of dirs) {
+        if (isInBounds(def, goalTx + dx, goalTy + dy) && !def.solid[goalTy + dy][goalTx + dx]) {
+          gtx = goalTx + dx;
+          gty = goalTy + dy;
+          break;
+        }
+      }
+    }
+
+    const w = def.width;
+    const h = def.height;
+    const visited = new Uint8Array(w * h);
+    const parent = new Int32Array(w * h).fill(-1);
+    const queue = new Int32Array(w * h);
+    let head = 0;
+    let tail = 0;
+    const startIdx = startTy * w + startTx;
+    const goalIdx = gty * w + gtx;
+    visited[startIdx] = 1;
+    queue[tail++] = startIdx;
+
+    const dirs: [number, number][] = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+    let found = false;
+    while (head < tail) {
+      const cur = queue[head++];
+      if (cur === goalIdx) {
+        found = true;
+        break;
+      }
+      const cx = cur % w;
+      const cy = Math.floor(cur / w);
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const nIdx = ny * w + nx;
+        if (visited[nIdx]) continue;
+        if (def.solid[ny][nx] && nIdx !== goalIdx) continue;
+        visited[nIdx] = 1;
+        parent[nIdx] = cur;
+        queue[tail++] = nIdx;
+      }
+    }
+
+    if (!found) return [{ tx: gtx, ty: gty }];
+    const path: { tx: number; ty: number }[] = [];
+    let cur = goalIdx;
+    let guard = 0;
+    while (cur !== startIdx && cur !== -1 && guard++ < 160) {
+      path.push({ tx: cur % w, ty: Math.floor(cur / w) });
+      cur = parent[cur];
+    }
+    path.reverse();
+    return path;
+  }
+
+  private getMapEntryTileForNpc(mapId: MapId): { tx: number; ty: number } {
+    if (mapId === 'beach') return { tx: 13, ty: 2 };
+    if (mapId === 'forest') return { tx: 13, ty: 18 };
+    return { tx: 2, ty: 10 };
+  }
+
+  private syncVillagersForCurrentMap(initialSpawn: boolean) {
+    const world = this.controller?.world;
+    const mins = world?.minutes ?? 360;
+    const shouldBeHere = new Map<string, ReturnType<typeof getVillagerScheduleTarget>>();
+    if (this.currentMap === 'village' || this.currentMap === 'beach' || this.currentMap === 'forest') {
+      for (const vdef of VILLAGERS) {
+        const sched = getVillagerScheduleTarget(vdef, mins, world);
+        if ((sched.map || 'village') === this.currentMap) {
+          shouldBeHere.set(vdef.id, sched);
+        }
+      }
+    }
+
+    // Remove villagers that moved to another map
+    for (const [id, va] of this.villagers.entries()) {
+      if (!shouldBeHere.has(id)) {
+        va.sprite.destroy();
+        va.shadow.destroy();
+        va.label.destroy();
+        va.badge.destroy();
+        this.villagers.delete(id);
+      }
+    }
+
+    // Spawn newly arrived villagers
+    const now = this.time?.now || 0;
+    for (const [id, sched] of shouldBeHere.entries()) {
+      if (this.villagers.has(id)) continue;
+      const vdef = VILLAGERS.find((v) => v.id === id);
+      if (!vdef) continue;
+      const startTile = initialSpawn ? { tx: sched.tx, ty: sched.ty } : this.getMapEntryTileForNpc(this.currentMap);
+      const cx = startTile.tx * TILE_SIZE + 8;
+      const cy = startTile.ty * TILE_SIZE + 8;
+      const sh = this.add.ellipse(cx, cy + 6, 10, 4, 0x000000, 0.25).setDepth(cy - 1);
+      const sp = this.add.sprite(cx, cy, `char_${vdef.sprite}`, IDLE_FRAME[sched.dir]).setDepth(cy + 3);
+      const lb = this.add
+        .text(cx, cy - 10, vdef.name, {
+          fontSize: '7px',
+          fontFamily: 'monospace',
+          color: '#ffeaa8',
+          stroke: '#2a1a10',
+          strokeThickness: 2,
+          resolution: 3,
+        })
+        .setOrigin(0.5, 1)
+        .setDepth(8600);
+      const badge = this.add
+        .text(cx, cy - 18, '', {
+          fontSize: '9px',
+          fontFamily: 'sans-serif',
+          color: '#ffe04b',
+          stroke: '#2a1408',
+          strokeThickness: 2,
+          resolution: 3,
+        })
+        .setOrigin(0.5, 1)
+        .setDepth(8800)
+        .setVisible(false);
+
+      const path = initialSpawn ? [] : this.findNpcPath(this.currentMap, startTile.tx, startTile.ty, sched.tx, sched.ty);
+      this.villagers.set(vdef.id, {
+        def: vdef,
+        sprite: sp,
+        shadow: sh,
+        label: lb,
+        badge,
+        dir: sched.dir,
+        facingUntil: 0,
+        anchorKey: `${sched.map || 'village'}:${sched.tx},${sched.ty}`,
+        path,
+        goalTx: sched.tx,
+        goalTy: sched.ty,
+        nextStrollAt: now + 600 + Math.random() * 1900,
+        moodUntil: 0,
+        moodEmoji: '',
+      });
+    }
+  }
+
   public buildMap(mapId: MapId) {
     this.currentMap = mapId;
     const world = this.controller?.world;
     this.builtHouseLevel = world?.houseLevel === 2 ? 2 : 1;
+    this.builtForestUnlocked = Boolean(world?.forestUnlocked);
+    this.builtGreenhouseUnlocked = Boolean(world?.greenhouseUnlocked);
     const def = getMapDef(mapId, world);
 
-    // Clear previous map visuals and lingering emotes
+    // Clear previous map visuals and lingering emotes/chat
     this.mapContainer.removeAll(true);
     this.clearDynamicFarmVisuals();
     for (const av of this.actors.values()) {
       av.emote?.destroy();
       av.emoteTimer?.remove(false);
       av.emote = undefined;
+      av.chatText?.destroy();
+      av.chatTimer?.remove(false);
+      av.chatText = undefined;
     }
     for (const va of this.villagers.values()) {
       va.sprite.destroy();
@@ -437,7 +708,19 @@ export class VillageScene extends Phaser.Scene {
     if (mapId === 'farm') {
       this.addMapLabel(11 * TILE_SIZE + 8, 6 * TILE_SIZE - 4, 'Kotak Kirim', '#3a2414');
       this.addMapLabel(5 * TILE_SIZE + 8, 6 * TILE_SIZE - 4, 'Kotak Pos', '#5c233a');
-      this.addMapLabel(24 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, 'Kandang', '#4a2b14');
+      this.addMapLabel(23 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, 'Kandang', '#4a2b14');
+      this.addMapLabel(
+        28 * TILE_SIZE + 12,
+        3 * TILE_SIZE - 2,
+        this.builtGreenhouseUnlocked ? '🌿 Rumah Kaca' : '🔒 Rumah Kaca',
+        this.builtGreenhouseUnlocked ? '#1d5438' : '#4a3022'
+      );
+      this.addMapLabel(
+        15 * TILE_SIZE + 8,
+        1 * TILE_SIZE + 12,
+        this.builtForestUnlocked ? '↑ Hutan & Onsen' : '🪨 🔒 Hutan',
+        this.builtForestUnlocked ? '#194d34' : '#4a2e1d'
+      );
       this.addMapLabel(32 * TILE_SIZE, 10 * TILE_SIZE - 2, 'Desa →', '#1f4430');
       this.addMapLabel(15 * TILE_SIZE + 8, 22 * TILE_SIZE + 6, '↓ Pantai', '#1c4c64');
 
@@ -467,6 +750,7 @@ export class VillageScene extends Phaser.Scene {
       }
     } else if (mapId === 'village') {
       this.addMapLabel(10 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, 'Toko Benih', '#243a40');
+      this.addMapLabel(22 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, '🏛️ Balai Desa', '#2f295e');
       this.addMapLabel(7 * TILE_SIZE + 8, 7 * TILE_SIZE - 4, 'Papan', '#4a2b14');
       this.addMapLabel(16 * TILE_SIZE + 8, 14 * TILE_SIZE - 2, 'Bengkel', '#4e2918');
       this.addMapLabel(18 * TILE_SIZE + 8, 15 * TILE_SIZE - 4, 'Tungku', '#5c2614');
@@ -481,54 +765,12 @@ export class VillageScene extends Phaser.Scene {
           this.addAmbientGlow(lx * TILE_SIZE + 8, ly * TILE_SIZE + 4, 24, festCols[idx % festCols.length]);
         });
       }
-
-      // Spawn all 6 dynamic villagers at their current scheduled position
-      const mins = world?.minutes ?? 360;
-      for (const vdef of VILLAGERS) {
-        const sched = getVillagerScheduleTarget(vdef, mins);
-        const cx = sched.tx * TILE_SIZE + 8;
-        const cy = sched.ty * TILE_SIZE + 8;
-        const sh = this.add.ellipse(cx, cy + 6, 10, 4, 0x000000, 0.25).setDepth(cy - 1);
-        const sp = this.add.sprite(cx, cy, `char_${vdef.sprite}`, IDLE_FRAME[sched.dir]).setDepth(cy + 3);
-        const lb = this.add
-          .text(cx, cy - 10, vdef.name, {
-            fontSize: '7px',
-            fontFamily: 'monospace',
-            color: '#ffeaa8',
-            stroke: '#2a1a10',
-            strokeThickness: 2,
-            resolution: 3,
-          })
-          .setOrigin(0.5, 1)
-          .setDepth(8600);
-        const badge = this.add
-          .text(cx, cy - 18, '', {
-            fontSize: '9px',
-            fontFamily: 'sans-serif',
-            color: '#ffe04b',
-            stroke: '#2a1408',
-            strokeThickness: 2,
-            resolution: 3,
-          })
-          .setOrigin(0.5, 1)
-          .setDepth(8800)
-          .setVisible(false);
-        this.villagers.set(vdef.id, {
-          def: vdef,
-          sprite: sp,
-          shadow: sh,
-          label: lb,
-          badge,
-          dir: sched.dir,
-          facingUntil: 0,
-        });
-      }
     } else if (mapId === 'house') {
       const bedLabelX = (this.builtHouseLevel === 2 ? 13 : 9) * TILE_SIZE;
       this.addMapLabel(bedLabelX, 2 * TILE_SIZE - 2, 'Kasur Berdua', '#4a1c28');
       this.addMapLabel(1 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, 'Dapur', '#5a2a10');
     } else if (mapId === 'mine') {
-      this.addMapLabel(10 * TILE_SIZE + 8, 2 * TILE_SIZE - 3, 'Tangga (Lt.1-5)', '#2a1f36');
+      this.addMapLabel(10 * TILE_SIZE + 8, 2 * TILE_SIZE - 3, 'Lift (Lt.1-10)', '#2a1f36');
       this.addMapLabel(10 * TILE_SIZE, 15 * TILE_SIZE - 2, '↓ Desa', '#2a1f36');
       // Warm cave torch glows flanking ladder & entrance
       for (const [tx, ty] of [[8, 2], [12, 2], [8, 13], [11, 13]] as [number, number][]) {
@@ -536,11 +778,31 @@ export class VillageScene extends Phaser.Scene {
       }
     } else if (mapId === 'beach') {
       this.addMapLabel(13 * TILE_SIZE + 8, 1 * TILE_SIZE + 4, '↑ Kebun Kita', '#1f4430');
+      this.addMapLabel(6 * TILE_SIZE, 7 * TILE_SIZE - 3, '🧺 Piknik 💕', '#78264c');
       this.addMapLabel(9 * TILE_SIZE, 7 * TILE_SIZE - 3, '🔥 Api Unggun', '#612512');
       this.addMapLabel(13 * TILE_SIZE + 8, 10 * TILE_SIZE - 2, '🎣 Dermaga Laut', '#164561');
-      // Warm crackling beach campfire glow
       this.addAmbientGlow(9 * TILE_SIZE, 8 * TILE_SIZE, 34, 0xff8c38);
+    } else if (mapId === 'forest') {
+      this.addMapLabel(13 * TILE_SIZE, 19 * TILE_SIZE + 4, '↓ Kebun Kita', '#1f4430');
+      this.addMapLabel(19 * TILE_SIZE + 8, 5 * TILE_SIZE - 3, '♨️ Kolam Air Panas', '#175469');
+      this.addMapLabel(6 * TILE_SIZE, 13 * TILE_SIZE - 3, '🧺 Piknik Hutan 💕', '#78264c');
+      // Soft soothing teal glow over the Onsen hot spring
+      this.addAmbientGlow(19 * TILE_SIZE + 8, 7 * TILE_SIZE, 38, 0x72e6ff);
+      for (let i = 0; i < 14; i++) {
+        const bx = (3 + Math.random() * (def.width - 6)) * TILE_SIZE;
+        const by = (3 + Math.random() * (def.height - 6)) * TILE_SIZE;
+        const r = this.add.rectangle(bx, by, 2, 2, 0xc7ff9e, 0).setDepth(9400);
+        this.fireflies.push({ gfx: r, bx, by, ph: Math.random() * 6.28 });
+      }
+    } else if (mapId === 'greenhouse') {
+      this.addMapLabel(7 * TILE_SIZE + 12, 2 * TILE_SIZE - 4, '🌿 Rumah Kaca (Segala Musim)', '#1b4f34');
+      this.addMapLabel(2 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, '💧 Bak Air', '#184b6e');
+      this.addMapLabel(7 * TILE_SIZE, 11 * TILE_SIZE + 4, '↓ Kebun Kita', '#1f4430');
+      this.addAmbientGlow(7 * TILE_SIZE, 5 * TILE_SIZE + 8, 56, 0xfff3b0);
     }
+
+    // Spawn villagers scheduled on this map (village, beach, or forest!)
+    this.syncVillagersForCurrentMap(true);
 
     const bgColor =
       mapId === 'house'
@@ -549,7 +811,11 @@ export class VillageScene extends Phaser.Scene {
           ? '#18141e'
           : mapId === 'beach'
             ? '#2c7ea6'
-            : '#3a6636';
+            : mapId === 'forest'
+              ? '#24472c'
+              : mapId === 'greenhouse'
+                ? '#224531'
+                : '#3a6636';
     this.cameras.main.setBackgroundColor(bgColor);
     this.applyCameraBounds();
     this.lastSyncedWorldRef = null;
@@ -560,6 +826,7 @@ export class VillageScene extends Phaser.Scene {
     for (const pv of this.plotVisuals.values()) {
       pv.ripeBounce?.stop();
       pv.soil.destroy();
+      pv.fert?.destroy();
       pv.crop?.destroy();
     }
     this.plotVisuals.clear();
@@ -573,6 +840,11 @@ export class VillageScene extends Phaser.Scene {
       plv.glowInner?.destroy();
     }
     this.placedVisuals.clear();
+    for (const ft of this.fruitTreeVisuals.values()) {
+      ft.tween?.stop();
+      ft.container.destroy();
+    }
+    this.fruitTreeVisuals.clear();
     for (const av of this.animalVisuals.values()) {
       av.sprite.destroy();
       av.shadow.destroy();
@@ -586,11 +858,38 @@ export class VillageScene extends Phaser.Scene {
       mv.glow?.destroy();
     }
     this.mineNodeVisuals.clear();
+    for (const mon of this.monsterVisuals.values()) {
+      mon.sprite.destroy();
+      mon.shadow.destroy();
+      mon.hpBg.destroy();
+      mon.hpFill.destroy();
+    }
+    this.monsterVisuals.clear();
+    if (this.mineStairContainer) {
+      this.mineStairContainer.destroy();
+      this.mineStairContainer = null;
+      this.mineStairVisualKey = '';
+    }
+    if (this.mineChestVisual) {
+      this.mineChestVisual.tween?.stop();
+      this.mineChestVisual.sprite.destroy();
+      this.mineChestVisual.glow?.destroy();
+      this.mineChestVisual = null;
+    }
     for (const bv of this.beachForageVisuals.values()) {
       bv.tween?.stop();
       bv.sprite.destroy();
     }
     this.beachForageVisuals.clear();
+    for (const fn of this.forestNodeVisuals.values()) {
+      fn.sprite.destroy();
+    }
+    this.forestNodeVisuals.clear();
+    for (const ff of this.forestForageVisuals.values()) {
+      ff.tween?.stop();
+      ff.sprite.destroy();
+    }
+    this.forestForageVisuals.clear();
     for (const fv of this.furnitureVisuals.values()) {
       fv.sprite.destroy();
       fv.glow?.destroy();
@@ -603,11 +902,75 @@ export class VillageScene extends Phaser.Scene {
     this.ambientGlows = [];
   }
 
+  private syncPlotsMap(plotsMap: Record<string, import('./types').PlotState>) {
+    for (const [k, pv] of this.plotVisuals.entries()) {
+      if (!plotsMap[k]) {
+        pv.ripeBounce?.stop();
+        pv.soil.destroy();
+        pv.fert?.destroy();
+        pv.crop?.destroy();
+        this.plotVisuals.delete(k);
+      }
+    }
+    for (const [k, pl] of Object.entries(plotsMap)) {
+      const [tx, ty] = k.split(',').map(Number);
+      const cx = tx * TILE_SIZE + 8;
+      const cy = ty * TILE_SIZE + 8;
+      const tex = pl.watered ? 'soil_wet' : 'soil_dry';
+      let pv = this.plotVisuals.get(k);
+      if (!pv) {
+        const soil = this.add.image(cx, cy, tex).setDepth(3);
+        pv = { soil };
+        this.plotVisuals.set(k, pv);
+      } else if (pv.soil.texture.key !== tex) {
+        pv.soil.setTexture(tex);
+      }
+
+      if (pl.fertilized) {
+        if (!pv.fert) {
+          pv.fert = this.add.circle(cx + 4, cy + 4, 2, 0xffe066, 0.9).setDepth(4);
+        }
+      } else if (pv.fert) {
+        pv.fert.destroy();
+        pv.fert = undefined;
+      }
+
+      if (pl.cropId) {
+        const def = CROP_BY_ID[pl.cropId];
+        const frame = (def?.row ?? 0) * 4 + Math.min(3, pl.stage);
+        if (!pv.crop) {
+          pv.crop = this.add.sprite(cx, cy - 2, 'crops', frame).setDepth(cy + 1);
+        } else {
+          pv.crop.setFrame(frame);
+        }
+        if (pl.ripe && !pv.ripeBounce) {
+          pv.ripeBounce = this.tweens.add({
+            targets: pv.crop,
+            y: cy - 4,
+            duration: 600,
+            yoyo: true,
+            repeat: -1,
+            ease: 'Sine.easeInOut',
+          });
+        } else if (!pl.ripe && pv.ripeBounce) {
+          pv.ripeBounce.stop();
+          pv.ripeBounce = undefined;
+          pv.crop.setY(cy - 2);
+        }
+      } else if (pv.crop) {
+        pv.ripeBounce?.stop();
+        pv.ripeBounce = undefined;
+        pv.crop.destroy();
+        pv.crop = undefined;
+      }
+    }
+  }
+
   public syncWorldVisuals() {
     if (!this.builtOnce || !this.controller?.world) return;
     const world = this.controller.world;
 
-    // Switch map automatically if local player was teleported, or rebuild house on Lv.1 -> Lv.2 upgrade
+    // Switch map automatically if local player was teleported, or rebuild on unlock/house upgrade
     const local = this.controller.getLocalPlayer();
     if (local && local.map !== this.currentMap) {
       this.buildMap(local.map);
@@ -617,10 +980,17 @@ export class VillageScene extends Phaser.Scene {
       this.buildMap('house');
       return;
     }
+    if (
+      this.currentMap === 'farm' &&
+      (Boolean(world.forestUnlocked) !== this.builtForestUnlocked ||
+        Boolean(world.greenhouseUnlocked) !== this.builtGreenhouseUnlocked)
+    ) {
+      this.buildMap('farm');
+      return;
+    }
 
-    // Sync farm plots, obstacles, placed craftables, selectable pet & livestock animals
+    // Sync farm plots, fruit trees, obstacles, placed craftables, selectable pet & livestock animals
     if (this.currentMap === 'farm') {
-      // Sync selectable Pet appearance & name
       if (this.catSprite && world.couple) {
         if (world.couple.petKind !== this.currentPetKind) {
           this.currentPetKind = world.couple.petKind;
@@ -630,58 +1000,7 @@ export class VillageScene extends Phaser.Scene {
         this.catLabel?.setText(world.couple.petName || 'Miko');
       }
 
-      // Plots
-      for (const [k, pv] of this.plotVisuals.entries()) {
-        if (!world.plots[k]) {
-          pv.ripeBounce?.stop();
-          pv.soil.destroy();
-          pv.crop?.destroy();
-          this.plotVisuals.delete(k);
-        }
-      }
-      for (const [k, pl] of Object.entries(world.plots)) {
-        const [tx, ty] = k.split(',').map(Number);
-        const cx = tx * TILE_SIZE + 8;
-        const cy = ty * TILE_SIZE + 8;
-        const tex = pl.watered ? 'soil_wet' : 'soil_dry';
-        let pv = this.plotVisuals.get(k);
-        if (!pv) {
-          const soil = this.add.image(cx, cy, tex).setDepth(3);
-          pv = { soil };
-          this.plotVisuals.set(k, pv);
-        } else if (pv.soil.texture.key !== tex) {
-          pv.soil.setTexture(tex);
-        }
-
-        if (pl.cropId) {
-          const def = CROP_BY_ID[pl.cropId];
-          const frame = (def?.row ?? 0) * 4 + Math.min(3, pl.stage);
-          if (!pv.crop) {
-            pv.crop = this.add.sprite(cx, cy - 2, 'crops', frame).setDepth(cy + 1);
-          } else {
-            pv.crop.setFrame(frame);
-          }
-          if (pl.ripe && !pv.ripeBounce) {
-            pv.ripeBounce = this.tweens.add({
-              targets: pv.crop,
-              y: cy - 4,
-              duration: 600,
-              yoyo: true,
-              repeat: -1,
-              ease: 'Sine.easeInOut',
-            });
-          } else if (!pl.ripe && pv.ripeBounce) {
-            pv.ripeBounce.stop();
-            pv.ripeBounce = undefined;
-            pv.crop.setY(cy - 2);
-          }
-        } else if (pv.crop) {
-          pv.ripeBounce?.stop();
-          pv.ripeBounce = undefined;
-          pv.crop.destroy();
-          pv.crop = undefined;
-        }
-      }
+      this.syncPlotsMap(world.plots || {});
 
       // Obstacles
       for (const [k, ov] of this.obstacleVisuals.entries()) {
@@ -719,7 +1038,73 @@ export class VillageScene extends Phaser.Scene {
         this.obstacleVisuals.set(k, { obj, kind: obs.kind });
       }
 
-      // Placed Objects (Sprinklers, Shared Chests, Fences, Lanterns, Furnace & Artisan Machines)
+      // Fruit Trees (Apple, Orange, Peach)
+      const ftMap = world.fruitTrees || {};
+      for (const [k, ftv] of this.fruitTreeVisuals.entries()) {
+        const cur = ftMap[k];
+        if (!cur || cur.stage !== ftv.stage || cur.kind !== ftv.kind || cur.fruitReady !== ftv.fruitReady) {
+          ftv.tween?.stop();
+          ftv.container.destroy();
+          this.fruitTreeVisuals.delete(k);
+        }
+      }
+      for (const [k, tree] of Object.entries(ftMap)) {
+        if (this.fruitTreeVisuals.has(k)) continue;
+        const [tx, ty] = k.split(',').map(Number);
+        const cx = tx * TILE_SIZE + 8;
+        const cy = ty * TILE_SIZE + 8;
+        const cont = this.add.container(cx, cy).setDepth(cy + 4);
+        const fruitDots: Phaser.GameObjects.Arc[] = [];
+        let tween: Phaser.Tweens.Tween | undefined;
+        const tdef = FRUIT_TREES[tree.kind];
+        const fruitCol = Phaser.Display.Color.HexStringToColor(tdef?.color || '#f43f5e').color;
+
+        if (tree.stage === 0) {
+          const sapTex = `item_sapling_${tree.kind}`;
+          cont.add(this.add.image(0, -2, this.textures.exists(sapTex) ? sapTex : 'item_sapling_apple').setScale(0.9));
+        } else if (tree.stage < 3) {
+          const sc = tree.stage === 1 ? 0.56 : 0.78;
+          const parts = [
+            this.add.image(-16, -24, 'nature', 198).setOrigin(0, 0),
+            this.add.image(0, -24, 'nature', 199).setOrigin(0, 0),
+            this.add.image(-16, -8, 'nature', 222).setOrigin(0, 0),
+            this.add.image(0, -8, 'nature', 223).setOrigin(0, 0),
+          ];
+          const inner = this.add.container(0, 4, parts).setScale(sc);
+          cont.add(inner);
+        } else {
+          cont.add(this.add.image(-16, -24, 'nature', 198).setOrigin(0, 0));
+          cont.add(this.add.image(0, -24, 'nature', 199).setOrigin(0, 0));
+          cont.add(this.add.image(-16, -8, 'nature', 222).setOrigin(0, 0));
+          cont.add(this.add.image(0, -8, 'nature', 223).setOrigin(0, 0));
+          if (tree.fruitReady) {
+            const pts: [number, number][] = [[-6, -15], [5, -13], [-1, -8]];
+            for (const [fx, fy] of pts) {
+              const dot = this.add.circle(fx, fy, 2.6, fruitCol).setStrokeStyle(0.7, 0xffffff, 0.85);
+              cont.add(dot);
+              fruitDots.push(dot);
+            }
+            tween = this.tweens.add({
+              targets: fruitDots,
+              scale: 1.24,
+              duration: 720,
+              yoyo: true,
+              repeat: -1,
+              ease: 'Sine.easeInOut',
+            });
+          }
+        }
+        this.fruitTreeVisuals.set(k, {
+          container: cont,
+          fruitDots,
+          stage: tree.stage,
+          kind: tree.kind,
+          fruitReady: tree.fruitReady,
+          tween,
+        });
+      }
+
+      // Placed Objects (Sprinklers, Shared Chests, Fences, Stone Paths, Lanterns, Furnace & Artisan Machines)
       const placedMap = world.placedObjects || {};
       for (const [k, plv] of this.placedVisuals.entries()) {
         const cur = placedMap[k];
@@ -736,11 +1121,17 @@ export class VillageScene extends Phaser.Scene {
         const cx = tx * TILE_SIZE + 8;
         const cy = ty * TILE_SIZE + 8;
         const texKey = `item_${obj.itemId}`;
-        const sprite = this.add.image(cx, cy, this.textures.exists(texKey) ? texKey : 'item_place_chest').setDepth(cy + 2);
+        const isGround = obj.kind === 'path_stone';
+        const sprite = this.add
+          .image(cx, cy, this.textures.exists(texKey) ? texKey : 'item_place_chest')
+          .setDepth(isGround ? 2 : cy + 2);
         let glow: Phaser.GameObjects.Arc | undefined;
         let glowInner: Phaser.GameObjects.Arc | undefined;
         if (obj.kind === 'lantern' || obj.kind === 'furnace') {
-          glow = this.add.circle(cx, cy - 2, obj.kind === 'furnace' ? 22 : 26, obj.kind === 'furnace' ? 0xff7b2e : 0xffc857, 0).setDepth(9380).setBlendMode(Phaser.BlendModes.ADD);
+          glow = this.add
+            .circle(cx, cy - 2, obj.kind === 'furnace' ? 22 : 26, obj.kind === 'furnace' ? 0xff7b2e : 0xffc857, 0)
+            .setDepth(9380)
+            .setBlendMode(Phaser.BlendModes.ADD);
           glowInner = this.add.circle(cx, cy - 2, 12, 0xfff0a8, 0).setDepth(9381).setBlendMode(Phaser.BlendModes.ADD);
         }
         this.placedVisuals.set(k, { sprite, glow, glowInner, kind: obj.kind });
@@ -808,7 +1199,12 @@ export class VillageScene extends Phaser.Scene {
       }
     }
 
-    // Sync Gua Tambang mine nodes (rocks, copper, iron, gold, gems)
+    // Sync Greenhouse all-season plots
+    if (this.currentMap === 'greenhouse') {
+      this.syncPlotsMap(world.greenhousePlots || {});
+    }
+
+    // Sync Gua Tambang mine nodes, revealed staircase, treasure chest & live monsters!
     if (this.currentMap === 'mine') {
       const nodes = world.mineNodes || {};
       for (const [k, mv] of this.mineNodeVisuals.entries()) {
@@ -840,17 +1236,17 @@ export class VillageScene extends Phaser.Scene {
                 ? 'item_ore_iron'
                 : node.kind === 'gold'
                   ? 'item_ore_gold'
-                  : `item_${node.gemId || 'gem_topaz'}`;
+                  : node.kind === 'iridium'
+                    ? 'item_ore_iridium'
+                    : `item_${node.gemId || 'gem_topaz'}`;
           sprite = this.add.image(cx, cy, this.textures.exists(itemKey) ? itemKey : 'item_stone').setDepth(cy + 2).setScale(1.02);
-          if (node.kind === 'gem' || node.kind === 'gold') {
-            glow = this.add
-              .circle(cx, cy, 10, node.kind === 'gold' ? 0xffd24c : 0xc299ff, 0.22)
-              .setDepth(cy)
-              .setBlendMode(Phaser.BlendModes.ADD);
+          if (node.kind === 'gem' || node.kind === 'gold' || node.kind === 'iridium') {
+            const gCol = node.kind === 'gold' ? 0xffd24c : node.kind === 'iridium' ? 0xb45eff : 0xc299ff;
+            glow = this.add.circle(cx, cy, 10, gCol, 0.25).setDepth(cy).setBlendMode(Phaser.BlendModes.ADD);
             tween = this.tweens.add({
               targets: glow,
-              alpha: 0.42,
-              scale: 1.2,
+              alpha: 0.48,
+              scale: 1.24,
               duration: 900,
               yoyo: true,
               repeat: -1,
@@ -860,9 +1256,121 @@ export class VillageScene extends Phaser.Scene {
         }
         this.mineNodeVisuals.set(k, { sprite, glow, tween, tag });
       }
+
+      // Revealed Hidden Staircase
+      const stairKey = world.mineStairRevealed && world.mineStairKey ? `${world.mineFloor}:${world.mineStairKey}` : '';
+      if (stairKey !== this.mineStairVisualKey) {
+        if (this.mineStairContainer) {
+          this.mineStairContainer.destroy();
+          this.mineStairContainer = null;
+        }
+        this.mineStairVisualKey = stairKey;
+        if (world.mineStairRevealed && world.mineStairKey) {
+          const [stx, sty] = world.mineStairKey.split(',').map(Number);
+          const scx = stx * TILE_SIZE + 8;
+          const scy = sty * TILE_SIZE + 8;
+          const cont = this.add.container(scx, scy).setDepth(12);
+          const hole = this.add.rectangle(0, 0, 14, 14, 0x0c0912, 0.96).setStrokeStyle(1.4, 0xffd166, 0.95);
+          const r1 = this.add.rectangle(0, -3, 10, 1.5, 0xc89b62);
+          const r2 = this.add.rectangle(0, 0, 10, 1.5, 0xc89b62);
+          const r3 = this.add.rectangle(0, 3, 10, 1.5, 0xc89b62);
+          const lbl = this.add
+            .text(0, -9, '🪜 Turun', {
+              fontSize: '6px',
+              fontFamily: 'monospace',
+              color: '#ffe57f',
+              stroke: '#1b1124',
+              strokeThickness: 2,
+              resolution: 3,
+            })
+            .setOrigin(0.5, 1);
+          cont.add([hole, r1, r2, r3, lbl]);
+          this.mineStairContainer = cont;
+        }
+      }
+
+      // Floor 5 & Floor 10 Treasure Chest
+      const showChest =
+        (world.mineFloor === 5 || world.mineFloor === 10) &&
+        !(world.mineChestClaimedFloors || []).includes(world.mineFloor);
+      if (showChest && (!this.mineChestVisual || this.mineChestVisual.tag !== `f${world.mineFloor}`)) {
+        if (this.mineChestVisual) {
+          this.mineChestVisual.tween?.stop();
+          this.mineChestVisual.sprite.destroy();
+          this.mineChestVisual.glow?.destroy();
+        }
+        const ccx = 10 * TILE_SIZE + 8;
+        const ccy = 5 * TILE_SIZE + 8;
+        const glow = this.add.circle(ccx, ccy, 13, 0xffd84d, 0.3).setDepth(ccy - 1).setBlendMode(Phaser.BlendModes.ADD);
+        const sprite = this.add.image(ccx, ccy, 'treasure_chest_icon').setDepth(ccy + 3).setScale(1.06);
+        const tween = this.tweens.add({
+          targets: [glow, sprite],
+          y: ccy - 1.5,
+          duration: 780,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.easeInOut',
+        });
+        this.mineChestVisual = { sprite, glow, tween, tag: `f${world.mineFloor}` };
+      } else if (!showChest && this.mineChestVisual) {
+        this.mineChestVisual.tween?.stop();
+        this.mineChestVisual.sprite.destroy();
+        this.mineChestVisual.glow?.destroy();
+        this.mineChestVisual = null;
+      }
+
+      // Sync Mine Monsters
+      const monsters = world.mineMonsters || [];
+      const activeMonIds = new Set(monsters.map((m) => m.id));
+      for (const [id, mv] of this.monsterVisuals.entries()) {
+        if (!activeMonIds.has(id)) {
+          mv.sprite.destroy();
+          mv.shadow.destroy();
+          mv.hpBg.destroy();
+          mv.hpFill.destroy();
+          this.monsterVisuals.delete(id);
+        }
+      }
+      for (const m of monsters) {
+        let mv = this.monsterVisuals.get(m.id);
+        const mdef = MONSTER_DEFS[m.kind];
+        const skey = mdef?.sprite || 'Slime';
+        if (!mv) {
+          const sh = this.add.ellipse(m.x, m.y + 6, 10, 4, 0x000000, 0.28).setDepth(m.y - 1);
+          const sp = this.add.sprite(m.x, m.y, `mon_${skey}`, 0).setDepth(m.y + 3);
+          sp.play(`mon_walk_${skey}_down`, true);
+          const hpBg = this.add.rectangle(m.x, m.y - 10, 14, 2.6, 0x1a0e1a, 0.85).setDepth(8750).setVisible(false);
+          const hpFill = this.add.rectangle(m.x - 6, m.y - 10, 12, 1.6, 0xef4444, 1).setOrigin(0, 0.5).setDepth(8751).setVisible(false);
+          mv = {
+            id: m.id,
+            kind: m.kind,
+            spriteKey: skey,
+            sprite: sp,
+            shadow: sh,
+            hpBg,
+            hpFill,
+            dir: 'down',
+            patrolX: m.x,
+            patrolY: m.y,
+            nextPatrol: 0,
+            lastHp: m.hp,
+            hitFlashUntil: 0,
+          };
+          this.monsterVisuals.set(m.id, mv);
+        }
+        if (m.hp < mv.lastHp) {
+          mv.hitFlashUntil = this.time.now + 180;
+          mv.sprite.setPosition(m.x, m.y);
+        }
+        mv.lastHp = m.hp;
+        const pct = Math.max(0, Math.min(1, m.hp / Math.max(1, m.maxHp)));
+        const showBar = m.hp < m.maxHp;
+        mv.hpBg.setVisible(showBar);
+        mv.hpFill.setVisible(showBar).setScale(pct, 1);
+      }
     }
 
-    // Sync Pantai Selatan daily beach foraging (shells, coral, coconuts)
+    // Sync Pantai Selatan daily beach foraging
     if (this.currentMap === 'beach') {
       const fMap = world.beachForage || {};
       for (const [k, bv] of this.beachForageVisuals.entries()) {
@@ -888,6 +1396,51 @@ export class VillageScene extends Phaser.Scene {
           ease: 'Sine.easeInOut',
         });
         this.beachForageVisuals.set(k, { sprite, tween, tag: item.itemId });
+      }
+    }
+
+    // Sync Hutan Rahasia Hardwood Stumps & Wild Mushrooms/Berries
+    if (this.currentMap === 'forest') {
+      const fnMap = world.forestNodes || {};
+      for (const [k, fnv] of this.forestNodeVisuals.entries()) {
+        if (!fnMap[k]) {
+          fnv.sprite.destroy();
+          this.forestNodeVisuals.delete(k);
+        }
+      }
+      for (const k of Object.keys(fnMap)) {
+        if (this.forestNodeVisuals.has(k)) continue;
+        const [tx, ty] = k.split(',').map(Number);
+        const cx = tx * TILE_SIZE + 8;
+        const cy = ty * TILE_SIZE + 8;
+        const sprite = this.add.image(cx, cy, 'nature', 196).setDepth(cy + 1).setTint(0xb87a4e).setScale(1.14);
+        this.forestNodeVisuals.set(k, { sprite, tag: 'hardwood_stump' });
+      }
+
+      const ffMap = world.forestForage || {};
+      for (const [k, ffv] of this.forestForageVisuals.entries()) {
+        if (!ffMap[k] || ffMap[k].itemId !== ffv.tag) {
+          ffv.tween?.stop();
+          ffv.sprite.destroy();
+          this.forestForageVisuals.delete(k);
+        }
+      }
+      for (const [k, item] of Object.entries(ffMap)) {
+        if (this.forestForageVisuals.has(k)) continue;
+        const [tx, ty] = k.split(',').map(Number);
+        const cx = tx * TILE_SIZE + 8;
+        const cy = ty * TILE_SIZE + 8;
+        const tex = `item_${item.itemId}`;
+        const sprite = this.add.image(cx, cy, this.textures.exists(tex) ? tex : 'item_mushroom_red').setDepth(cy + 1).setScale(0.95);
+        const tween = this.tweens.add({
+          targets: sprite,
+          y: cy - 1.5,
+          duration: 1150,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.easeInOut',
+        });
+        this.forestForageVisuals.set(k, { sprite, tween, tag: item.itemId });
       }
     }
 
@@ -929,6 +1482,7 @@ export class VillageScene extends Phaser.Scene {
         av.label.destroy();
         av.heldSprite.destroy();
         av.emote?.destroy();
+        av.chatText?.destroy();
         this.actors.delete(id);
       }
     }
@@ -1000,6 +1554,7 @@ export class VillageScene extends Phaser.Scene {
     av.label.setVisible(sameMap);
     av.heldSprite.setVisible(sameMap && Boolean(av.heldItemId) && !av.swinging && !p.inBed);
     if (av.emote) av.emote.setVisible(sameMap);
+    if (av.chatText) av.chatText.setVisible(sameMap);
 
     if (isLocal) {
       // Snap local sprite if teleported far (e.g. sleep/day advance or portal)
@@ -1144,6 +1699,48 @@ export class VillageScene extends Phaser.Scene {
     }
 
     const def = ITEM_BY_ID[itemId];
+    if (def?.category === 'weapon') {
+      // Wide sword slash crescent + bright metallic glint!
+      const startAng = facingLeft ? 95 : -95;
+      const endAng = facingLeft ? -95 : 95;
+      tool.setAngle(startAng).setScale(1.06);
+      const col = itemId === 'sword_star' ? 0xf5d0fe : itemId === 'sword_steel' ? 0xe0f2fe : 0xffedd5;
+      const slash = this.add.arc(targetX, targetY, 11, 0, 155, false, col, 0).setStrokeStyle(2.4, col, 0.92).setDepth(9160);
+      slash.setAngle(dir === 'left' ? 120 : dir === 'up' ? -145 : dir === 'down' ? 20 : -55);
+      this.tweens.add({
+        targets: slash,
+        alpha: 0,
+        scale: 1.45,
+        duration: 210,
+        onComplete: () => slash.destroy(),
+      });
+      this.tweens.add({
+        targets: tool,
+        x: (startX + targetX) / 2,
+        y: (startY + targetY) / 2,
+        angle: endAng,
+        duration: 180,
+        ease: 'Cubic.easeOut',
+        onComplete: cleanup,
+      });
+      return;
+    }
+
+    if (itemId === 'bomb') {
+      // Lob bomb onto target tile
+      this.tweens.add({
+        targets: tool,
+        x: targetX,
+        y: targetY - 2,
+        angle: 180,
+        scale: 1.05,
+        duration: 220,
+        ease: 'Quad.easeOut',
+        onComplete: cleanup,
+      });
+      return;
+    }
+
     if (def?.category === 'tool') {
       // Hoe / Axe / Pickaxe overhead chop arc toward target tile
       const windAng = facingLeft ? 55 : -55;
@@ -1195,10 +1792,70 @@ export class VillageScene extends Phaser.Scene {
     });
   }
 
+  public showChatBubble(playerId: string, text: string) {
+    const av = this.actors.get(playerId);
+    if (!av || !av.sprite.visible) return;
+    av.chatText?.destroy();
+    av.chatTimer?.remove(false);
+    const short = text.length > 34 ? `${text.slice(0, 33)}…` : text;
+    const bubble = this.add
+      .text(av.sprite.x, av.sprite.y - 24, short, {
+        fontSize: '7px',
+        fontFamily: 'sans-serif',
+        color: '#2b1b12',
+        backgroundColor: '#fff9eb',
+        padding: { x: 4, y: 2 },
+        resolution: 3,
+      })
+      .setOrigin(0.5, 1)
+      .setDepth(9260);
+    av.chatText = bubble;
+    this.tweens.add({
+      targets: bubble,
+      scale: { from: 0.7, to: 1 },
+      duration: 160,
+      ease: 'Back.easeOut',
+    });
+    av.chatTimer = this.time.delayedCall(4500, () => {
+      this.tweens.add({
+        targets: bubble,
+        alpha: 0,
+        duration: 320,
+        onComplete: () => {
+          bubble.destroy();
+          if (av.chatText === bubble) av.chatText = undefined;
+        },
+      });
+    });
+  }
+
   public spawnEffect(effect: NonNullable<ActionResult['effect']>) {
     if (effect.map !== this.currentMap) return;
     const cx = effect.tx * TILE_SIZE + 8;
     const cy = effect.ty * TILE_SIZE + 8;
+
+    if (effect.text) {
+      const isDmg = effect.text.includes('-');
+      const ft = this.add
+        .text(cx, cy - 6, effect.text, {
+          fontSize: '8px',
+          fontFamily: 'monospace',
+          color: effect.text.includes('❤️') ? '#ff708d' : isDmg ? '#ffe066' : '#c7ffd8',
+          stroke: '#1e1018',
+          strokeThickness: 2,
+          resolution: 3,
+        })
+        .setOrigin(0.5, 1)
+        .setDepth(9280);
+      this.tweens.add({
+        targets: ft,
+        y: cy - 22,
+        alpha: 0,
+        duration: 720,
+        ease: 'Cubic.easeOut',
+        onComplete: () => ft.destroy(),
+      });
+    }
 
     if (effect.kind === 'heart') {
       const h = this.add.image(cx, cy - 8, 'emote_heart').setDepth(9200).setScale(0.9);
@@ -1213,6 +1870,54 @@ export class VillageScene extends Phaser.Scene {
       return;
     }
 
+    if (effect.kind === 'bomb') {
+      this.cameras.main.shake(220, 0.008);
+      const ring = this.add.circle(cx, cy, 8, 0xff9f43, 0.35).setStrokeStyle(2.5, 0xffe066, 0.95).setDepth(9180);
+      this.tweens.add({
+        targets: ring,
+        scale: 3.4,
+        alpha: 0,
+        duration: 420,
+        ease: 'Cubic.easeOut',
+        onComplete: () => ring.destroy(),
+      });
+      const bCols = [0xff6b35, 0xffd166, 0xffffff, 0x7a7a8a];
+      for (let i = 0; i < 16; i++) {
+        const p = this.add.rectangle(cx, cy, 3, 3, bCols[i % bCols.length]).setDepth(9170);
+        const ang = (Math.PI * 2 * i) / 16 + Math.random() * 0.3;
+        const dist = 12 + Math.random() * 20;
+        this.tweens.add({
+          targets: p,
+          x: cx + Math.cos(ang) * dist,
+          y: cy + Math.sin(ang) * dist - 5,
+          alpha: 0,
+          duration: 420 + Math.random() * 220,
+          ease: 'Quad.easeOut',
+          onComplete: () => p.destroy(),
+        });
+      }
+      return;
+    }
+
+    if (effect.kind === 'steam') {
+      for (let i = 0; i < 5; i++) {
+        const puff = this.add
+          .circle(cx + (Math.random() - 0.5) * 10, cy - 2, 2.2 + Math.random() * 1.4, 0xe8fbff, 0.6)
+          .setDepth(9140);
+        this.tweens.add({
+          targets: puff,
+          y: cy - 16 - Math.random() * 8,
+          x: puff.x + (Math.random() - 0.5) * 6,
+          scale: 1.7,
+          alpha: 0,
+          duration: 850 + Math.random() * 350,
+          ease: 'Sine.easeOut',
+          onComplete: () => puff.destroy(),
+        });
+      }
+      return;
+    }
+
     const palette: Record<string, number[]> = {
       water: [0x6fd0ff, 0xa8e8ff, 0xffffff],
       dirt: [0xa66b41, 0x7c4a2a, 0xd49c68],
@@ -1220,6 +1925,7 @@ export class VillageScene extends Phaser.Scene {
       stone: [0x9aa4ad, 0x6b757e, 0xd8e0e6],
       leaf: [0x6dbb5a, 0xa0dc6c, 0x4b8f42],
       sparkle: [0xfff28a, 0xffb3d6, 0xffffff],
+      slash: [0xffffff, 0xffe066, 0xb8f0ff],
     };
     const cols = palette[effect.kind] || [0xffffff];
     for (let i = 0; i < 8; i++) {
@@ -1280,7 +1986,7 @@ export class VillageScene extends Phaser.Scene {
   }
 
   private findVillagerNearPixel(wx: number, wy: number, radius = 19): VillagerActor | null {
-    if (this.currentMap !== 'village') return null;
+    if (this.villagers.size === 0) return null;
     let best: VillagerActor | null = null;
     let bestDist = radius;
     for (const va of this.villagers.values()) {
@@ -1377,63 +2083,95 @@ export class VillageScene extends Phaser.Scene {
   }
 
   private updateVillagers(dt: number, time: number) {
-    if (this.currentMap !== 'village') return;
+    if (this.currentMap !== 'village' && this.currentMap !== 'beach' && this.currentMap !== 'forest') return;
     const world = this.controller.world;
     const local = this.controller.getLocalPlayer();
     if (!world || !local) return;
 
+    // Dynamically spawn/despawn villagers as time-of-day shifts across maps!
+    this.syncVillagersForCurrentMap(false);
+
     const cday = getCalendarDay(world.day);
-    const villageMap = getMapDef('village', world);
+    const curMapDef = getMapDef(this.currentMap, world);
 
     for (const va of this.villagers.values()) {
-      const sched = getVillagerScheduleTarget(va.def, world.minutes);
-      const txPx = sched.tx * TILE_SIZE + 8;
-      const tyPx = sched.ty * TILE_SIZE + 8;
+      const sched = getVillagerScheduleTarget(va.def, world.minutes, world);
+      const newAnchorKey = `${sched.map || 'village'}:${sched.tx},${sched.ty}`;
+      const curTx = Math.floor(va.sprite.x / TILE_SIZE);
+      const curTy = Math.floor(va.sprite.y / TILE_SIZE);
 
-      const dx = txPx - va.sprite.x;
-      const dy = tyPx - va.sprite.y;
-      const dist = Math.hypot(dx, dy);
+      // Re-path cleanly with BFS when schedule shifts to a new destination!
+      if (va.anchorKey !== newAnchorKey) {
+        va.anchorKey = newAnchorKey;
+        va.goalTx = sched.tx;
+        va.goalTy = sched.ty;
+        va.path = this.findNpcPath(this.currentMap, curTx, curTy, sched.tx, sched.ty);
+        va.nextStrollAt = time + 4500 + Math.random() * 4000;
+      }
 
-      if (dist > 1.5 && time > va.facingUntil) {
-        const sp = 30 * dt;
-        const stepX = Math.abs(dx) > 1 ? Math.sign(dx) * Math.min(Math.abs(dx), sp) : 0;
-        const stepY = Math.abs(dy) > 1 ? Math.sign(dy) * Math.min(Math.abs(dy), sp) : 0;
-
-        let movedX = false;
-        let movedY = false;
-
-        if (stepX !== 0) {
-          const ntx = Math.floor((va.sprite.x + stepX) / TILE_SIZE);
-          const nty = Math.floor(va.sprite.y / TILE_SIZE);
-          if (!villageMap.solid[nty]?.[ntx]) {
-            va.sprite.x += stepX;
-            movedX = true;
+      let walking = false;
+      if (time > va.facingUntil) {
+        // Pick a natural nearby stroll tile around their scheduled anchor when idle!
+        if (va.path.length === 0 && time > va.nextStrollAt) {
+          va.nextStrollAt = time + 4200 + Math.random() * 4800;
+          const radius = sched.patrolRadius ?? 2;
+          if (radius > 0 && Math.random() < 0.78) {
+            for (let attempt = 0; attempt < 6; attempt++) {
+              const candTx = sched.tx + Math.floor(Math.random() * (radius * 2 + 1)) - radius;
+              const candTy = sched.ty + Math.floor(Math.random() * (radius * 2 + 1)) - radius;
+              if (
+                isInBounds(curMapDef, candTx, candTy) &&
+                !curMapDef.solid[candTy]?.[candTx] &&
+                !curMapDef.water[candTy]?.[candTx] &&
+                !curMapDef.portals.some((pt) => pt.tx === candTx && pt.ty === candTy)
+              ) {
+                va.goalTx = candTx;
+                va.goalTy = candTy;
+                va.path = this.findNpcPath(this.currentMap, curTx, curTy, candTx, candTy);
+                break;
+              }
+            }
+          } else {
+            // Brief look-around + occasional cheerful mood emoji
+            const lookDirs: Direction[] = ['down', 'left', 'right', 'up'];
+            va.dir = Math.random() < 0.55 ? sched.dir : lookDirs[Math.floor(Math.random() * lookDirs.length)];
+            if (Math.random() < 0.25) {
+              va.moodEmoji = NPC_MOOD_EMOJIS[Math.floor(Math.random() * NPC_MOOD_EMOJIS.length)];
+              va.moodUntil = time + 2600;
+            }
           }
         }
-        if (stepY !== 0) {
-          const ntx = Math.floor(va.sprite.x / TILE_SIZE);
-          const nty = Math.floor((va.sprite.y + stepY) / TILE_SIZE);
-          if (!villageMap.solid[nty]?.[ntx]) {
-            va.sprite.y += stepY;
-            movedY = true;
+
+        if (va.path.length > 0) {
+          const wp = va.path[0];
+          const txPx = wp.tx * TILE_SIZE + 8;
+          const tyPx = wp.ty * TILE_SIZE + 8;
+          const dx = txPx - va.sprite.x;
+          const dy = tyPx - va.sprite.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist <= 1.6) {
+            va.sprite.setPosition(txPx, tyPx);
+            va.path.shift();
+            if (va.path.length === 0) {
+              va.dir = sched.dir;
+            }
+          } else {
+            const sp = 32 * dt;
+            va.sprite.x += (dx / dist) * Math.min(sp, dist);
+            va.sprite.y += (dy / dist) * Math.min(sp, dist);
+            if (Math.abs(dx) >= Math.abs(dy)) va.dir = dx > 0 ? 'right' : 'left';
+            else va.dir = dy > 0 ? 'down' : 'up';
+            walking = true;
           }
         }
-        if (!movedX && !movedY) {
-          va.sprite.x += (dx / dist) * sp * 0.7;
-          va.sprite.y += (dy / dist) * sp * 0.7;
-        }
+      }
 
-        if (Math.abs(dx) >= Math.abs(dy)) va.dir = dx > 0 ? 'right' : 'left';
-        else va.dir = dy > 0 ? 'down' : 'up';
-
+      if (walking) {
         const animKey = `walk_${va.def.sprite}_${va.dir}`;
         if (va.sprite.anims.currentAnim?.key !== animKey || !va.sprite.anims.isPlaying) {
           va.sprite.play(animKey, true);
         }
       } else {
-        if (dist <= 1.5 && time > va.facingUntil) {
-          va.dir = sched.dir;
-        }
         va.sprite.anims.stop();
         va.sprite.setFrame(IDLE_FRAME[va.dir]);
       }
@@ -1442,7 +2180,7 @@ export class VillageScene extends Phaser.Scene {
       va.shadow.setPosition(va.sprite.x, va.sprite.y + 6).setDepth(va.sprite.y - 1);
       va.label.setPosition(va.sprite.x, va.sprite.y - 10);
 
-      // Show floating quest completion (!) or birthday (🎂) marker
+      // Show floating quest completion (!), birthday (🎂), or cozy mood emoji!
       const canFinish = Boolean(findCompletableQuestForNpc(world, local, va.def.id));
       const isBday = va.def.birthday === cday;
       const bounce = Math.sin(time / 220) * 1.6;
@@ -1450,9 +2188,154 @@ export class VillageScene extends Phaser.Scene {
         va.badge.setText('❗').setPosition(va.sprite.x, va.sprite.y - 19 + bounce).setVisible(true);
       } else if (isBday) {
         va.badge.setText('🎂').setPosition(va.sprite.x, va.sprite.y - 19 + bounce).setVisible(true);
+      } else if (time < va.moodUntil && va.moodEmoji) {
+        va.badge.setText(va.moodEmoji).setPosition(va.sprite.x, va.sprite.y - 19 + bounce).setVisible(true);
       } else {
         va.badge.setVisible(false);
       }
+    }
+  }
+
+  private updateMineSystems(dt: number, time: number) {
+    if (this.currentMap !== 'mine') return;
+    const world = this.controller.world;
+    const local = this.controller.getLocalPlayer();
+    if (!world || !local) return;
+
+    if (this.stairCooldown > 0) this.stairCooldown -= dt;
+
+    // Step directly onto revealed staircase to descend!
+    if (world.mineStairRevealed && world.mineStairKey && this.stairCooldown <= 0 && !this.inputBlocked) {
+      const [stx, sty] = world.mineStairKey.split(',').map(Number);
+      const distStair = Math.hypot(local.x - (stx * TILE_SIZE + 8), local.y - (sty * TILE_SIZE + 8));
+      if (distStair < 8.5) {
+        this.stairCooldown = 0.85;
+        this.cameras.main.fadeIn(180, 14, 10, 22);
+        this.controller.requestDescendMine();
+        return;
+      }
+    }
+
+    const monsters = world.mineMonsters || [];
+    const canSimulate = this.controller.net.role !== 'guest';
+    for (const m of monsters) {
+      const mv = this.monsterVisuals.get(m.id);
+      if (!mv) continue;
+
+      if (canSimulate) {
+        // Find closest player in mine to aggro!
+        let targetX = mv.patrolX;
+        let targetY = mv.patrolY;
+        let aggro = false;
+        let bestDist = 86;
+        for (const pl of Object.values(world.players)) {
+          if (pl.map !== 'mine') continue;
+          const d = Math.hypot(pl.x - m.x, pl.y - m.y);
+          if (d < bestDist) {
+            bestDist = d;
+            targetX = pl.x;
+            targetY = pl.y;
+            aggro = true;
+          }
+        }
+        if (!aggro && time > mv.nextPatrol) {
+          mv.nextPatrol = time + 2200 + Math.random() * 2400;
+          const rtx = Math.max(3, Math.min(16, Math.floor(m.x / TILE_SIZE) + Math.floor(Math.random() * 5) - 2));
+          const rty = Math.max(4, Math.min(12, Math.floor(m.y / TILE_SIZE) + Math.floor(Math.random() * 5) - 2));
+          if (!isTileSolid(world, 'mine', rtx, rty)) {
+            mv.patrolX = rtx * TILE_SIZE + 8;
+            mv.patrolY = rty * TILE_SIZE + 8;
+          }
+        }
+
+        const dx = targetX - m.x;
+        const dy = targetY - m.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 2) {
+          const sp = (aggro ? m.speed : m.speed * 0.55) * dt;
+          const nx = m.x + (dx / dist) * sp;
+          const ny = m.y + (dy / dist) * sp;
+          if (!isTileSolid(world, 'mine', Math.floor(nx / TILE_SIZE), Math.floor(m.y / TILE_SIZE))) {
+            m.x = nx;
+          }
+          if (!isTileSolid(world, 'mine', Math.floor(m.x / TILE_SIZE), Math.floor(ny / TILE_SIZE))) {
+            m.y = ny;
+          }
+          if (Math.abs(dx) >= Math.abs(dy)) mv.dir = dx > 0 ? 'right' : 'left';
+          else mv.dir = dy > 0 ? 'down' : 'up';
+        }
+        mv.sprite.setPosition(m.x, m.y);
+      } else {
+        const lerp = Math.min(1, dt * 10);
+        mv.sprite.x += (m.x - mv.sprite.x) * lerp;
+        mv.sprite.y += (m.y - mv.sprite.y) * lerp;
+      }
+
+      const animKey = `mon_walk_${mv.spriteKey}_${mv.dir}`;
+      if (mv.sprite.anims.currentAnim?.key !== animKey || !mv.sprite.anims.isPlaying) {
+        mv.sprite.play(animKey, true);
+      }
+      if (time < mv.hitFlashUntil) {
+        mv.sprite.setTintFill(0xffffff);
+      } else {
+        mv.sprite.clearTint();
+      }
+      mv.sprite.setDepth(mv.sprite.y + 3);
+      mv.shadow.setPosition(mv.sprite.x, mv.sprite.y + 6).setDepth(mv.sprite.y - 1);
+      mv.hpBg.setPosition(mv.sprite.x, mv.sprite.y - 10);
+      mv.hpFill.setPosition(mv.sprite.x - 6, mv.sprite.y - 10);
+
+      // Contact damage on local player with 1.25s i-frames!
+      if (!this.inputBlocked && time > this.playerInvulnUntil) {
+        const dPlayer = Math.hypot(local.x - mv.sprite.x, local.y - mv.sprite.y);
+        if (dPlayer < 11) {
+          this.playerInvulnUntil = time + 1250;
+          this.cameras.main.shake(130, 0.005);
+          this.controller.requestPlayerHit(m.damage);
+        }
+      }
+    }
+  }
+
+  private updateOnsen(dt: number) {
+    if (this.currentMap !== 'forest') return;
+    const world = this.controller.world;
+    const local = this.controller.getLocalPlayer();
+    if (!world || !local) return;
+
+    // Gentle ambient rising steam puffs over the hot spring
+    this.onsenSteamAccum += dt;
+    if (this.onsenSteamAccum >= 0.75) {
+      this.onsenSteamAccum = 0;
+      const sx = (17 + Math.random() * 5) * TILE_SIZE;
+      const sy = (5 + Math.random() * 4) * TILE_SIZE;
+      const puff = this.add.circle(sx, sy, 2 + Math.random() * 1.6, 0xebfcff, 0.42).setDepth(9120);
+      this.tweens.add({
+        targets: puff,
+        y: sy - 14 - Math.random() * 6,
+        x: sx + (Math.random() - 0.5) * 6,
+        scale: 1.8,
+        alpha: 0,
+        duration: 1400,
+        ease: 'Sine.easeOut',
+        onComplete: () => puff.destroy(),
+      });
+    }
+
+    // Heal energy & HP automatically while standing in the Onsen pool!
+    const map = getMapDef('forest', world);
+    const tx = Math.floor(local.x / TILE_SIZE);
+    const ty = Math.floor((local.y + 4) / TILE_SIZE);
+    if (map.onsen?.[ty]?.[tx]) {
+      this.onsenHealAccum += dt;
+      if (this.onsenHealAccum >= 1.15) {
+        this.onsenHealAccum = 0;
+        if (local.energy < local.maxEnergy || local.hp < local.maxHp) {
+          this.controller.requestOnsenHeal();
+        }
+      }
+    } else {
+      this.onsenHealAccum = 0.6;
     }
   }
 
@@ -1476,6 +2359,8 @@ export class VillageScene extends Phaser.Scene {
     this.updateLocalPlayerMovement(dt, time);
     this.updateRemoteActors(dt, time);
     this.updateVillagers(dt, time);
+    this.updateMineSystems(dt, time);
+    this.updateOnsen(dt);
     this.updateCat(dt, time);
     this.updateFarmAnimals(dt, time);
     this.updateLightingAndFireflies(time);
@@ -1499,16 +2384,22 @@ export class VillageScene extends Phaser.Scene {
       if (this.keys?.right.isDown || this.keys?.d.isDown || this.virtualDirs.has('right')) vx += 1;
       if (this.keys?.up.isDown || this.keys?.w.isDown || this.virtualDirs.has('up')) vy -= 1;
       if (this.keys?.down.isDown || this.keys?.s.isDown || this.virtualDirs.has('down')) vy += 1;
+      if (vx === 0 && vy === 0 && (Math.abs(this.virtualVec.x) > 0.12 || Math.abs(this.virtualVec.y) > 0.12)) {
+        vx = this.virtualVec.x;
+        vy = this.virtualVec.y;
+      }
     }
 
-    const moving = vx !== 0 || vy !== 0;
+    const moving = Math.hypot(vx, vy) > 0.08;
     let dir: Direction = local.dir;
     if (moving) {
       if (Math.abs(vx) > Math.abs(vy)) dir = vx < 0 ? 'left' : 'right';
       else dir = vy < 0 ? 'up' : 'down';
 
       const len = Math.hypot(vx, vy);
-      const speed = 78;
+      const scale = Math.min(1, len);
+      const speedMult = local.picnicBuffDay === world.day ? 1.15 : 1;
+      const speed = 78 * speedMult * scale;
       const dx = (vx / len) * speed * dt;
       const dy = (vy / len) * speed * dt;
 
@@ -1528,11 +2419,20 @@ export class VillageScene extends Phaser.Scene {
       }
     }
 
+    // Invulnerability blink flash in Gua Tambang
+    if (time < this.playerInvulnUntil) {
+      av.sprite.setAlpha(Math.floor(time / 90) % 2 === 0 ? 0.55 : 1);
+      av.sprite.setTint(0xff9aa2);
+    } else {
+      av.sprite.setAlpha(1);
+      av.sprite.clearTint();
+    }
+
     av.dir = dir;
     av.moving = moving;
     this.animateActor(av, time, local.inBed);
 
-    // Check portal transition using dynamic House Lv.1/Lv.2 aware map definition
+    // Check portal transition using dynamic House/Unlock aware map definition
     const curTx = Math.floor(av.sprite.x / TILE_SIZE);
     const curTy = Math.floor((av.sprite.y + 4) / TILE_SIZE);
     const curMapDef = getMapDef(this.currentMap, world);
@@ -1618,12 +2518,12 @@ export class VillageScene extends Phaser.Scene {
 
     if (showHeld && def) {
       av.heldSprite.setVisible(true);
-      if (def.category === 'tool') {
+      if (def.category === 'tool' || def.category === 'weapon') {
         const sideX = av.dir === 'left' ? -7 : 7;
         const sideY = av.dir === 'up' ? -1 : av.dir === 'down' ? 3 : 2;
         av.heldSprite
           .setPosition(av.sprite.x + sideX, av.sprite.y + sideY + bob)
-          .setScale(0.76)
+          .setScale(def.category === 'weapon' ? 0.88 : 0.76)
           .setFlipX(av.dir === 'left')
           .setAngle(av.dir === 'left' ? 12 : -12)
           .setDepth(av.dir === 'up' ? av.sprite.y + 2 : av.sprite.y + 6);
@@ -1644,6 +2544,9 @@ export class VillageScene extends Phaser.Scene {
 
     if (av.emote) {
       av.emote.x = av.sprite.x;
+    }
+    if (av.chatText) {
+      av.chatText.setPosition(av.sprite.x, av.sprite.y - 24);
     }
 
     if (time < av.actionUntil) {
@@ -1723,7 +2626,7 @@ export class VillageScene extends Phaser.Scene {
     const world = this.controller.world!;
     const sec = time / 1000;
 
-    // Flicker ambient glows (cave torches, beach campfire, festival plaza lanterns)
+    // Flicker ambient glows (cave torches, beach campfire, festival plaza lanterns, onsen, greenhouse sun)
     for (const ag of this.ambientGlows) {
       const f = 0.86 + 0.14 * Math.sin(sec * 7.5 + ag.phase);
       ag.outer.setFillStyle(ag.color, 0.12 * f);
@@ -1738,6 +2641,12 @@ export class VillageScene extends Phaser.Scene {
           fv.glow.setFillStyle(0xffd175, 0.22 * f);
         }
       }
+      return;
+    }
+
+    if (this.currentMap === 'greenhouse') {
+      // Warm sunlit conservatory glow year-round!
+      this.lightingOverlay.setFillStyle(0xfff5c0, 0.04);
       return;
     }
 
@@ -1780,11 +2689,13 @@ export class VillageScene extends Phaser.Scene {
       }
     }
 
-    // Fireflies glow at dusk/night on dry non-winter farm evenings
+    // Fireflies glow in forest (even afternoon!) and at dusk/night on dry non-winter farm evenings
     const ffAlpha =
-      m > 1100 && world.weather === 'cerah' && world.season !== 'Musim Dingin'
-        ? Math.min(1, (m - 1100) / 160)
-        : 0;
+      this.currentMap === 'forest' && world.weather !== 'hujan'
+        ? 0.55
+        : m > 1100 && world.weather === 'cerah' && world.season !== 'Musim Dingin'
+          ? Math.min(1, (m - 1100) / 160)
+          : 0;
     for (const ff of this.fireflies) {
       ff.gfx.x = ff.bx + Math.sin(sec * 0.9 + ff.ph) * 10;
       ff.gfx.y = ff.by + Math.cos(sec * 0.7 + ff.ph) * 6;
@@ -1805,6 +2716,25 @@ export class VillageScene extends Phaser.Scene {
     const left = (this.scale.width - viewW) / 2;
     const top = (this.scale.height - viewH) / 2;
     const sec = time / 1000;
+
+    if (this.currentMap === 'greenhouse') {
+      // Gentle sunlit golden motes drifting inside the conservatory
+      for (let i = 0; i < 10; i++) {
+        const d = this.weatherDrops[i];
+        d.v -= dt * (0.05 * d.speed);
+        d.u += dt * Math.sin(sec * 1.1 + d.phase) * 0.025;
+        if (d.v < -0.04) {
+          d.v = 1.04;
+          d.u = Math.random();
+        }
+        const px = left + d.u * viewW;
+        const py = top + d.v * viewH;
+        const a = 0.35 + 0.3 * Math.sin(sec * 2.4 + d.phase);
+        this.weatherGfx.fillStyle(0xfff4a3, a);
+        this.weatherGfx.fillRect(px, py, 1.6, 1.6);
+      }
+      return;
+    }
 
     if (world.weather === 'hujan') {
       this.weatherGfx.lineStyle(1, 0xbfe7ff, 0.58);
@@ -1878,7 +2808,7 @@ export class VillageScene extends Phaser.Scene {
 
     if (world.season === 'Musim Semi') {
       const petalCols = [0xffbdd8, 0xffdbe9, 0xfff0f6];
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 14; i++) {
         const d = this.weatherDrops[i];
         d.v += dt * (0.1 * d.speed);
         d.u += dt * (Math.sin(sec * 1.3 + d.phase) * 0.05 - 0.03);
@@ -1908,7 +2838,7 @@ export class VillageScene extends Phaser.Scene {
     const heldId = local.inventory[local.selectedSlot]?.itemId;
     let tiles: [number, number][] = [[f.tx, f.ty]];
     let color = 0xfff6d6;
-    if (this.currentMap === 'farm' && (heldId === 'hoe' || heldId === 'watering_can')) {
+    if ((this.currentMap === 'farm' || this.currentMap === 'greenhouse') && (heldId === 'hoe' || heldId === 'watering_can')) {
       const lv = local.toolLevels?.[heldId] || 0;
       if (lv > 0) {
         tiles = getToolTargetTiles(local.dir, f.tx, f.ty, lv).filter(([tx, ty]) => isInBounds(map, tx, ty));

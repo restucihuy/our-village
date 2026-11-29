@@ -6,5 +6,9 @@
   { "id": "Villager4", "label": "Sari" },
   { "id": "Villager3", "label": "Bima" },
   { "id": "Cavegirl2", "label": "Kira" },
-  { "id": "SamuraiBlue", "label": "Aji" }
+  { "id": "SamuraiBlue", "label": "Aji" },
+  { "id": "KnightGold", "label": "Ksatria Emas", "unlockId": "mine_10", "unlockHint": "Buka Peti Harta Lantai 10 Gua Tambang" },
+  { "id": "NinjaLeaf", "label": "Penjaga Hutan", "unlockId": "forest", "unlockHint": "Buka Jembatan Hutan Rahasia & Onsen" },
+  { "id": "Sultan", "label": "Bangsawan Desa", "unlockId": "all_bundles", "unlockHint": "Selesaikan semua 4 Bundel Balai Desa" },
+  { "id": "Noble", "label": "Busana Pesta", "unlockId": "romance", "unlockHint": "Rayakan Pernikahan atau Piknik Romantis" }
 ]
