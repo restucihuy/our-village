@@ -5,15 +5,24 @@ import {
   ANIMAL_CATALOG,
   ARTISAN_RECIPES,
   AVATARS,
+  BOAT_REPAIR_COST,
   CALENDAR_EVENTS,
   COMMUNITY_BUNDLES,
   COOKING_RECIPES,
   CRAFTING_RECIPES,
   FISH_BY_ID,
   FURNITURE_SHOP_ITEMS,
+  GUILD_GOALS,
+  HOUSE_FLOOR_STYLES,
+  HOUSE_WALL_STYLES,
   ITEM_BY_ID,
+  LOADING_TIPS,
+  MONSTER_DEFS,
+  MUSEUM_ITEMS,
+  MUSEUM_MILESTONES,
   PET_CATALOG,
   QUICK_CHAT_PRESETS,
+  SEASON_FESTIVALS,
   SKILL_BY_ID,
   SKILL_DEFS,
   SWORD_FORGE_CATALOG,
@@ -34,10 +43,14 @@ import type {
   DialoguePayload,
   Direction,
   EmoteId,
+  HouseFloorStyle,
+  HouseWallStyle,
   ItemQuality,
   MapId,
   ModalType,
+  PartnerActionKind,
   PetKind,
+  PolaroidPhoto,
   RecipeDef,
   SeasonId,
   UpgradeableToolId,
@@ -45,6 +58,7 @@ import type {
 } from '../game/types';
 import {
   FOREST_MANUAL_UNLOCK_COST,
+  HOUSE_LV3_UPGRADE_COST,
   HOUSE_UPGRADE_COST,
   MAX_ANIMALS,
   MAX_MINE_FLOOR,
@@ -53,6 +67,7 @@ import {
   canMakeRecipe,
   countItem,
   countItemWithMinQuality,
+  deleteSaveSlot,
   deserializeWorld,
   formatClock,
   getArtisanKindForRecipe,
@@ -63,21 +78,110 @@ import {
   getItemSellPrice,
   getNpcHearts,
   getQualityLabel,
+  getSeasonalFestivalForWorld,
   getShopBuyPrice,
   getSkillLevel,
   getVillagerScheduleTarget,
   getWeatherLabel,
   getXpForNextLevel,
   hasRecipeSkill,
-  loadWorldFromStorage,
+  listSaveSlots,
+  scoreGrangeDisplay,
+  scoreVillageSoup,
   serializeWorld,
 } from '../game/worldLogic';
 
 type ActiveModal = null | ModalType | 'inventory' | 'menu' | 'craft';
 type BoardTab = 'quests' | 'villagers' | 'skills' | 'calendar';
 type BlacksmithTab = 'tools' | 'house' | 'smelt';
-type CoupleTab = 'letters' | 'memories' | 'romance' | 'style';
-type ArtisanKind = 'furnace' | 'mayo' | 'cheese' | 'jam';
+type CoupleTab = 'letters' | 'polaroids' | 'memories' | 'romance' | 'style';
+type ArtisanKind = 'furnace' | 'mayo' | 'cheese' | 'jam' | 'coffee_maker';
+type TouchControlKey = 'move' | 'use' | 'act' | 'emote';
+
+interface TouchSlotPos {
+  x: number; // % from left (6..94)
+  y: number; // % from top (16..92)
+  scale: number; // 0.7..1.4
+}
+
+interface TouchLayoutConfig {
+  mode: 'joystick' | 'dpad';
+  opacity: number; // 0.35..1.0
+  customized: boolean;
+  move: TouchSlotPos;
+  use: TouchSlotPos;
+  act: TouchSlotPos;
+  emote: TouchSlotPos;
+}
+
+const TOUCH_LAYOUT_KEY = 'our_village_touch_layout_v1';
+
+function createDefaultTouchLayout(mode: 'joystick' | 'dpad' = 'joystick'): TouchLayoutConfig {
+  return {
+    mode,
+    opacity: 0.88,
+    customized: false,
+    move: { x: 13, y: 78, scale: 1 },
+    use: { x: 90, y: 79, scale: 1 },
+    act: { x: 78, y: 83, scale: 1 },
+    emote: { x: 80, y: 65, scale: 1 },
+  };
+}
+
+function createTouchPreset(preset: 'default' | 'big' | 'lefty', mode: 'joystick' | 'dpad'): TouchLayoutConfig {
+  if (preset === 'default') return createDefaultTouchLayout(mode);
+  if (preset === 'big') {
+    return {
+      mode,
+      opacity: 0.92,
+      customized: true,
+      move: { x: 15, y: 76, scale: 1.22 },
+      use: { x: 88, y: 77, scale: 1.24 },
+      act: { x: 75, y: 83, scale: 1.18 },
+      emote: { x: 77, y: 61, scale: 1.14 },
+    };
+  }
+  // Kidal (Left-handed: movement on right, action buttons on left!)
+  return {
+    mode,
+    opacity: 0.88,
+    customized: true,
+    move: { x: 86, y: 78, scale: 1 },
+    use: { x: 10, y: 79, scale: 1 },
+    act: { x: 22, y: 83, scale: 1 },
+    emote: { x: 20, y: 65, scale: 1 },
+  };
+}
+
+function loadTouchLayout(): TouchLayoutConfig {
+  let fallbackMode: 'joystick' | 'dpad' = 'joystick';
+  try {
+    const legacy = localStorage.getItem('our_village_touch_mode');
+    if (legacy === 'dpad' || legacy === 'joystick') fallbackMode = legacy;
+    const raw = localStorage.getItem(TOUCH_LAYOUT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<TouchLayoutConfig>;
+      const def = createDefaultTouchLayout(parsed.mode === 'dpad' ? 'dpad' : fallbackMode);
+      const clampSlot = (s?: Partial<TouchSlotPos>, fb?: TouchSlotPos): TouchSlotPos => ({
+        x: Math.max(6, Math.min(94, typeof s?.x === 'number' ? s.x : fb!.x)),
+        y: Math.max(16, Math.min(92, typeof s?.y === 'number' ? s.y : fb!.y)),
+        scale: Math.max(0.7, Math.min(1.4, typeof s?.scale === 'number' ? s.scale : fb!.scale)),
+      });
+      return {
+        mode: parsed.mode === 'dpad' ? 'dpad' : 'joystick',
+        opacity: Math.max(0.35, Math.min(1, typeof parsed.opacity === 'number' ? parsed.opacity : def.opacity)),
+        customized: Boolean(parsed.customized),
+        move: clampSlot(parsed.move, def.move),
+        use: clampSlot(parsed.use, def.use),
+        act: clampSlot(parsed.act, def.act),
+        emote: clampSlot(parsed.emote, def.emote),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return createDefaultTouchLayout(fallbackMode);
+}
 
 interface FestivalSession {
   running: boolean;
@@ -106,7 +210,7 @@ interface FishingSession {
 }
 
 function renderHearts(hearts: number): string {
-  return '❤️'.repeat(hearts) + '🤍'.repeat(Math.max(0, 5 - hearts));
+  return '❤️'.repeat(hearts) + '🤍'.repeat(Math.max(0, 6 - hearts));
 }
 
 function qualityStarHtml(quality?: ItemQuality): string {
@@ -122,6 +226,7 @@ function parseShippingKey(rawKey: string): { itemId: string; quality: ItemQualit
 }
 
 function mapDisplayName(mapId?: MapId): string {
+  if (mapId === 'island') return 'Pulau Kenangan';
   if (mapId === 'beach') return 'Pantai Selatan';
   if (mapId === 'forest') return 'Hutan Rahasia';
   if (mapId === 'greenhouse') return 'Rumah Kaca';
@@ -149,11 +254,13 @@ export class AppUI {
   private controller: GameController;
   private sceneGetter: () => VillageScene | null;
 
-  private lobbyMode: 'host' | 'join' | 'solo' = 'host';
+  private lobbyScreen: 'title' | 'load' | 'new' | 'join' = 'title';
+  private lobbyMode: 'host' | 'join' | 'solo' = 'solo';
+  private selectedSaveSlot: 0 | 1 | 2 = 0;
+  private confirmDeleteSlot: 0 | 1 | 2 | null = null;
   private playerName = '';
   private selectedAvatar = 'Boy';
   private joinCodeInput = '';
-  private useSavedGame = true;
   private lobbyBusy = false;
   private lobbyError = '';
 
@@ -166,6 +273,7 @@ export class AppUI {
   private bundleTab: BundleRoomId = 'farm_bundle';
   private selectedPetDraft: PetKind | null = null;
   private selectedCalDay: number | null = null;
+  private selectedGrangeSlot: number | null = null;
   private shopTab: 'buy' | 'sell' = 'buy';
   private swapFromSlot: number | null = null;
   private testSfxIdx = 0;
@@ -183,9 +291,19 @@ export class AppUI {
   private chatUnread = 0;
   private minimapOpen = false;
   private minimapTimer: number | null = null;
+  private touchLayout: TouchLayoutConfig;
   private touchControlMode: 'joystick' | 'dpad' = 'joystick';
+  private layoutEditorOpen = false;
+  private layoutEditorSelected: TouchControlKey = 'move';
+  private layoutDraft: TouchLayoutConfig | null = null;
   private itemTagVisible = false;
   private itemTagTimer: number | null = null;
+
+  private loadingHidden = false;
+  private loadingShownAt = performance.now();
+  private loadingPct = 10;
+  private loadingTipIdx = Math.floor(Math.random() * LOADING_TIPS.length);
+  private loadingTipTimer: number | null = null;
 
   private toastEl!: HTMLDivElement;
   private toastTimer: number | null = null;
@@ -196,21 +314,23 @@ export class AppUI {
   private fishingLayer!: HTMLDivElement;
   private lobbyLayer!: HTMLDivElement;
   private dialogueLayer!: HTMLDivElement;
+  private layoutEditorLayer!: HTMLDivElement;
+  private curtainLayer!: HTMLDivElement;
+  private loadingLayer!: HTMLDivElement;
+  private cameraFlashEl!: HTMLDivElement;
 
   constructor(root: HTMLElement, controller: GameController, sceneGetter: () => VillageScene | null) {
     this.root = root;
     this.controller = controller;
     this.sceneGetter = sceneGetter;
+    this.touchLayout = loadTouchLayout();
+    this.touchControlMode = this.touchLayout.mode;
 
     try {
       this.playerName = localStorage.getItem('our_village_name') || '';
       const savedAv = localStorage.getItem('our_village_avatar') || 'Boy';
       const starterAv = AVATARS.find((a) => a.id === savedAv && !a.unlockId);
       this.selectedAvatar = starterAv ? starterAv.id : 'Boy';
-      const savedTouch = localStorage.getItem('our_village_touch_mode');
-      if (savedTouch === 'dpad' || savedTouch === 'joystick') {
-        this.touchControlMode = savedTouch;
-      }
     } catch {
       // ignore
     }
@@ -219,6 +339,7 @@ export class AppUI {
       const params = new URLSearchParams(window.location.search);
       const roomParam = params.get('room');
       if (roomParam) {
+        this.lobbyScreen = 'join';
         this.lobbyMode = 'join';
         this.joinCodeInput = roomParam.toUpperCase();
       }
@@ -231,24 +352,30 @@ export class AppUI {
       <div id="ov-minimap"></div>
       <div id="ov-chat"></div>
       <div id="ov-touch" class="touch-controls mode-${this.touchControlMode}">
-        <div class="joystick-zone" id="ov-joystick" aria-label="Joystick">
-          <div class="joystick-knob" id="ov-joystick-knob"></div>
-        </div>
-        <div class="dpad">
-          <div></div><button class="touch-btn" data-dir="up">▲</button><div></div>
-          <button class="touch-btn" data-dir="left">◀</button><div></div><button class="touch-btn" data-dir="right">▶</button>
-          <div></div><button class="touch-btn" data-dir="down">▼</button><div></div>
+        <div id="ov-move-pad" class="touch-item touch-move-pad">
+          <div class="joystick-zone" id="ov-joystick" aria-label="Joystick">
+            <div class="joystick-knob" id="ov-joystick-knob"></div>
+          </div>
+          <div class="dpad">
+            <div></div><button class="touch-btn" data-dir="up">▲</button><div></div>
+            <button class="touch-btn" data-dir="left">◀</button><div></div><button class="touch-btn" data-dir="right">▶</button>
+            <div></div><button class="touch-btn" data-dir="down">▼</button><div></div>
+          </div>
         </div>
         <div class="action-pad">
-          <button class="touch-btn act-mini" id="ov-touch-emote" title="Emote &amp; Hadiah">😊</button>
-          <button class="touch-btn act-circle" id="ov-touch-act">Aksi</button>
-          <button class="touch-btn act-circle primary" id="ov-touch-use">Pakai</button>
+          <button class="touch-btn touch-item act-mini" id="ov-touch-emote" title="Emote &amp; Aksi Pasangan">😊</button>
+          <button class="touch-btn touch-item act-circle" id="ov-touch-act">Aksi</button>
+          <button class="touch-btn touch-item act-circle primary" id="ov-touch-use" title="Ketuk untuk pakai, tahan 0.5 detik untuk Charge AoE!">Pakai</button>
         </div>
       </div>
       <div id="ov-dialogue"></div>
       <div id="ov-modal"></div>
       <div id="ov-fishing"></div>
       <div id="ov-lobby"></div>
+      <div id="ov-layout-editor"></div>
+      <div id="ov-curtain"></div>
+      <div id="ov-loading"></div>
+      <div id="ov-camera-flash" class="camera-flash"></div>
       <div id="ov-toast" class="cozy-pill toast-box"></div>
     `;
 
@@ -259,12 +386,134 @@ export class AppUI {
     this.modalLayer = this.root.querySelector('#ov-modal') as HTMLDivElement;
     this.fishingLayer = this.root.querySelector('#ov-fishing') as HTMLDivElement;
     this.lobbyLayer = this.root.querySelector('#ov-lobby') as HTMLDivElement;
+    this.layoutEditorLayer = this.root.querySelector('#ov-layout-editor') as HTMLDivElement;
+    this.curtainLayer = this.root.querySelector('#ov-curtain') as HTMLDivElement;
+    this.loadingLayer = this.root.querySelector('#ov-loading') as HTMLDivElement;
+    this.cameraFlashEl = this.root.querySelector('#ov-camera-flash') as HTMLDivElement;
     this.toastEl = this.root.querySelector('#ov-toast') as HTMLDivElement;
 
     this.bindTouchControls();
+    this.applyTouchLayout();
     this.bindGlobalShortcuts();
     audio.onStateChange(() => this.updateAudioStatusUI());
     this.renderLobby();
+    this.renderLoadingScreen();
+    this.sceneGetter()?.setLoadProgressCallback((pct, ready) => this.updateLoadProgress(pct, ready));
+  }
+
+  // ---------- v6 Animated Loading Screen & Transition Curtain ----------
+  private renderLoadingScreen() {
+    if (this.loadingHidden) return;
+    const tip = LOADING_TIPS[this.loadingTipIdx % LOADING_TIPS.length];
+    this.loadingLayer.innerHTML = `
+      <div class="loading-screen pointer-auto" id="ov-load-wrap">
+        <div class="loading-stars"></div>
+        <div class="loading-card">
+          <div class="loading-walk-track">
+            <div class="loading-walker" id="ov-load-walker" style="left:${Math.max(4, Math.min(92, this.loadingPct))}%">
+              <img class="pixel-img" src="${resolveIcon('assets/chars/Boy_face.png')}" alt="" />
+              <img class="pixel-img walker-pet" src="${resolveIcon('assets/animals/cat_face.png')}" alt="" />
+            </div>
+          </div>
+          <div class="loading-brand">🌸 Our Village</div>
+          <div class="loading-sub">Menyiapkan kebun, warga desa &amp; Pulau Kenangan...</div>
+          <div class="loading-bar-track">
+            <div class="loading-bar-fill" id="ov-load-fill" style="width:${this.loadingPct}%"></div>
+          </div>
+          <div class="loading-pct" id="ov-load-pct">${this.loadingPct}%</div>
+          <div class="loading-tip" id="ov-load-tip">${this.escapeHtml(tip)}</div>
+        </div>
+      </div>
+    `;
+    if (this.loadingTipTimer !== null) window.clearInterval(this.loadingTipTimer);
+    this.loadingTipTimer = window.setInterval(() => {
+      this.loadingTipIdx = (this.loadingTipIdx + 1) % LOADING_TIPS.length;
+      const tipEl = this.loadingLayer.querySelector('#ov-load-tip');
+      if (tipEl) tipEl.textContent = LOADING_TIPS[this.loadingTipIdx];
+    }, 2600);
+  }
+
+  public updateLoadProgress(pct: number, ready: boolean) {
+    if (this.loadingHidden) return;
+    this.loadingPct = Math.max(this.loadingPct, Math.min(100, Math.round(pct)));
+    const fill = this.loadingLayer.querySelector('#ov-load-fill') as HTMLElement | null;
+    const pctEl = this.loadingLayer.querySelector('#ov-load-pct') as HTMLElement | null;
+    const walker = this.loadingLayer.querySelector('#ov-load-walker') as HTMLElement | null;
+    if (fill) fill.style.width = `${this.loadingPct}%`;
+    if (pctEl) pctEl.textContent = ready ? '100% — Siap!' : `${this.loadingPct}%`;
+    if (walker) walker.style.left = `${Math.max(4, Math.min(92, this.loadingPct))}%`;
+
+    if (ready) {
+      const elapsed = performance.now() - this.loadingShownAt;
+      const wait = Math.max(0, 420 - elapsed);
+      window.setTimeout(() => {
+        if (this.loadingHidden) return;
+        this.loadingHidden = true;
+        if (this.loadingTipTimer !== null) {
+          window.clearInterval(this.loadingTipTimer);
+          this.loadingTipTimer = null;
+        }
+        const wrap = this.loadingLayer.querySelector('#ov-load-wrap');
+        if (wrap) wrap.classList.add('fade-out');
+        window.setTimeout(() => {
+          this.loadingLayer.innerHTML = '';
+        }, 360);
+      }, wait);
+    }
+  }
+
+  public playTransitionCurtain(label: string) {
+    this.curtainLayer.innerHTML = `
+      <div class="scene-curtain show">
+        <div class="scene-curtain-badge">
+          <img class="pixel-img" src="${resolveIcon('assets/animals/cat_face.png')}" alt="" />
+          <span>${this.escapeHtml(label)}</span>
+        </div>
+      </div>
+    `;
+    window.setTimeout(() => {
+      const c = this.curtainLayer.querySelector('.scene-curtain');
+      if (c) c.classList.add('leave');
+      window.setTimeout(() => {
+        this.curtainLayer.innerHTML = '';
+      }, 320);
+    }, 460);
+  }
+
+  private triggerCameraFlash() {
+    this.cameraFlashEl.classList.remove('flash');
+    void this.cameraFlashEl.offsetWidth;
+    this.cameraFlashEl.classList.add('flash');
+    audio.playSfx('catch', 0.65);
+  }
+
+  private captureAndSavePolaroid(customCaption?: string) {
+    const world = this.controller.world;
+    const me = this.controller.getLocalPlayer();
+    const scene = this.sceneGetter();
+    if (!world || !me || !scene) return;
+    this.triggerCameraFlash();
+    const dataUrl = scene.capturePolaroidSnapshot();
+    if (!dataUrl) {
+      this.showToast('Gagal mengambil foto layar. Coba lagi ya 📸');
+      return;
+    }
+    const partner = this.controller.getPartner();
+    const locName = mapDisplayName(me.map);
+    const caption =
+      (customCaption || '').trim() ||
+      (partner && partner.map === me.map
+        ? `Momen manis bersama ${partner.name} di ${locName} 💕`
+        : `Kenangan indah di ${locName} • ${world.season}`);
+    const photo: PolaroidPhoto = {
+      id: `pol_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      dataUrl,
+      caption,
+      day: world.day,
+      season: world.season,
+      map: me.map,
+    };
+    this.controller.requestSavePolaroid(photo);
   }
 
   private updateAudioStatusUI() {
@@ -294,19 +543,270 @@ export class AppUI {
     }
   }
 
-  private setTouchControlMode(mode: 'joystick' | 'dpad') {
-    this.touchControlMode = mode;
-    const touchRoot = this.root.querySelector('#ov-touch') as HTMLElement | null;
-    if (touchRoot) {
-      touchRoot.classList.toggle('mode-joystick', mode === 'joystick');
-      touchRoot.classList.toggle('mode-dpad', mode === 'dpad');
-    }
-    this.sceneGetter()?.setVirtualVector(0, 0);
+  private saveTouchLayout(cfg: TouchLayoutConfig) {
+    this.touchLayout = cfg;
+    this.touchControlMode = cfg.mode;
     try {
-      localStorage.setItem('our_village_touch_mode', mode);
+      localStorage.setItem(TOUCH_LAYOUT_KEY, JSON.stringify(cfg));
+      localStorage.setItem('our_village_touch_mode', cfg.mode);
     } catch {
       // ignore
     }
+    this.applyTouchLayout();
+  }
+
+  private setTouchControlMode(mode: 'joystick' | 'dpad') {
+    this.saveTouchLayout({ ...this.touchLayout, mode });
+    this.sceneGetter()?.setVirtualVector(0, 0);
+  }
+
+  private applyTouchLayout() {
+    const touchRoot = this.root.querySelector('#ov-touch') as HTMLElement | null;
+    if (!touchRoot) return;
+    const cfg = this.touchLayout;
+    touchRoot.classList.toggle('mode-joystick', cfg.mode === 'joystick');
+    touchRoot.classList.toggle('mode-dpad', cfg.mode === 'dpad');
+    touchRoot.classList.toggle('is-custom', cfg.customized);
+    touchRoot.style.setProperty('--touch-opacity', String(cfg.opacity));
+
+    const mapEls: [TouchControlKey, HTMLElement | null][] = [
+      ['move', this.root.querySelector('#ov-move-pad') as HTMLElement | null],
+      ['use', this.root.querySelector('#ov-touch-use') as HTMLElement | null],
+      ['act', this.root.querySelector('#ov-touch-act') as HTMLElement | null],
+      ['emote', this.root.querySelector('#ov-touch-emote') as HTMLElement | null],
+    ];
+    for (const [key, el] of mapEls) {
+      if (!el) continue;
+      if (cfg.customized) {
+        const slot = cfg[key];
+        el.style.left = `${slot.x}%`;
+        el.style.top = `${slot.y}%`;
+        el.style.transform = `translate(-50%, -50%) scale(${slot.scale})`;
+      } else {
+        el.style.left = '';
+        el.style.top = '';
+        el.style.transform = cfg[key].scale !== 1 ? `scale(${cfg[key].scale})` : '';
+      }
+    }
+  }
+
+  public openLayoutEditor() {
+    this.layoutDraft = JSON.parse(JSON.stringify(this.touchLayout)) as TouchLayoutConfig;
+    this.layoutEditorOpen = true;
+    this.layoutEditorSelected = 'move';
+    this.mobileMenuOpen = false;
+    this.mobileEmotesOpen = false;
+    if (this.activeModal === 'menu') {
+      this.activeModal = null;
+      this.modalLayer.innerHTML = '';
+    }
+    this.root.classList.add('editing-touch-layout');
+    if (this.controller.active) this.renderHud();
+    this.renderLayoutEditor();
+    this.syncInputLock();
+  }
+
+  private closeLayoutEditor(save: boolean) {
+    if (save && this.layoutDraft) {
+      this.saveTouchLayout(this.layoutDraft);
+      audio.playSfx('ui_ok');
+      this.showToast('🎛️ Tata letak tombol layar tersimpan!');
+    }
+    this.layoutEditorOpen = false;
+    this.layoutDraft = null;
+    this.root.classList.remove('editing-touch-layout');
+    this.layoutEditorLayer.innerHTML = '';
+    this.syncInputLock();
+  }
+
+  private renderLayoutEditor() {
+    if (!this.layoutEditorOpen || !this.layoutDraft) {
+      this.layoutEditorLayer.innerHTML = '';
+      return;
+    }
+    const d = this.layoutDraft;
+    const selKey = this.layoutEditorSelected;
+    const selSlot = d[selKey];
+    const labels: Record<TouchControlKey, string> = {
+      move: d.mode === 'joystick' ? '🕹️ Joystick' : '✚ D-Pad',
+      use: '💖 Pakai / Charge',
+      act: '✨ Aksi (E)',
+      emote: '😊 Emote',
+    };
+
+    const renderHandle = (key: TouchControlKey, innerHtml: string, cls: string) => {
+      const s = d[key];
+      const active = selKey === key ? 'selected' : '';
+      return `
+        <div class="le-handle ${cls} ${active}" data-le-key="${key}"
+          style="left:${s.x}%;top:${s.y}%;transform:translate(-50%,-50%) scale(${s.scale});opacity:${d.opacity};">
+          ${innerHtml}
+          <span class="le-tag">${labels[key]}</span>
+        </div>
+      `;
+    };
+
+    const moveInner =
+      d.mode === 'joystick'
+        ? `<div class="joystick-zone" style="pointer-events:none;"><div class="joystick-knob"></div></div>`
+        : `<div class="dpad" style="pointer-events:none;">
+            <div></div><div class="touch-btn">▲</div><div></div>
+            <div class="touch-btn">◀</div><div></div><div class="touch-btn">▶</div>
+            <div></div><div class="touch-btn">▼</div><div></div>
+           </div>`;
+
+    this.layoutEditorLayer.innerHTML = `
+      <div class="layout-editor-backdrop pointer-auto" id="ov-le-stage">
+        <div class="cozy-panel layout-editor-bar">
+          <div class="le-top-row">
+            <span class="le-title">🎛️ Atur Tombol Layar</span>
+            <span class="mini-pill amber">Seret tombol untuk memindahkan</span>
+            <div style="margin-left:auto;display:flex;gap:5px;">
+              <button id="ov-le-cancel" class="cozy-btn sm">Batal</button>
+              <button id="ov-le-save" class="cozy-btn sm green">💾 Simpan</button>
+            </div>
+          </div>
+
+          <div class="le-controls-row">
+            <div class="le-seg">
+              <button type="button" class="cozy-btn sm ${d.mode === 'joystick' ? 'primary' : ''}" id="ov-le-joy">🕹️ Joystick</button>
+              <button type="button" class="cozy-btn sm ${d.mode === 'dpad' ? 'primary' : ''}" id="ov-le-dpad">✚ D-Pad</button>
+            </div>
+
+            <div class="le-sliders">
+              <label class="le-slider">
+                <span>📐 Ukuran (${labels[selKey]}): <b id="ov-le-scale-val">${Math.round(selSlot.scale * 100)}%</b></span>
+                <input id="ov-le-scale" class="cozy-range" type="range" min="70" max="140" value="${Math.round(selSlot.scale * 100)}" />
+              </label>
+              <label class="le-slider">
+                <span>👁️ Opasitas: <b id="ov-le-op-val">${Math.round(d.opacity * 100)}%</b></span>
+                <input id="ov-le-op" class="cozy-range" type="range" min="35" max="100" value="${Math.round(d.opacity * 100)}" />
+              </label>
+            </div>
+          </div>
+
+          <div class="le-presets-row">
+            <span style="font-size:11px;font-weight:700;color:var(--ink-muted);">Preset:</span>
+            <button type="button" class="cozy-btn sm" data-le-preset="default">✨ Nyaman</button>
+            <button type="button" class="cozy-btn sm" data-le-preset="big">👍 Jempol Besar</button>
+            <button type="button" class="cozy-btn sm" data-le-preset="lefty">🤚 Mode Kidal</button>
+            <button type="button" class="cozy-btn sm" id="ov-le-reset">↺ Reset</button>
+          </div>
+        </div>
+
+        ${renderHandle('move', moveInner, 'le-move')}
+        ${renderHandle('emote', `<div class="touch-btn act-mini" style="pointer-events:none;">😊</div>`, 'le-btn')}
+        ${renderHandle('act', `<div class="touch-btn act-circle" style="pointer-events:none;width:48px;height:48px;">Aksi</div>`, 'le-btn')}
+        ${renderHandle('use', `<div class="touch-btn act-circle primary" style="pointer-events:none;width:56px;height:56px;">Pakai</div>`, 'le-btn')}
+      </div>
+    `;
+
+    // Bind toolbar buttons
+    this.layoutEditorLayer.querySelector('#ov-le-cancel')?.addEventListener('click', () => this.closeLayoutEditor(false));
+    this.layoutEditorLayer.querySelector('#ov-le-save')?.addEventListener('click', () => this.closeLayoutEditor(true));
+    this.layoutEditorLayer.querySelector('#ov-le-joy')?.addEventListener('click', () => {
+      if (!this.layoutDraft) return;
+      this.layoutDraft.mode = 'joystick';
+      this.renderLayoutEditor();
+    });
+    this.layoutEditorLayer.querySelector('#ov-le-dpad')?.addEventListener('click', () => {
+      if (!this.layoutDraft) return;
+      this.layoutDraft.mode = 'dpad';
+      this.renderLayoutEditor();
+    });
+    this.layoutEditorLayer.querySelectorAll<HTMLButtonElement>('[data-le-preset]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (!this.layoutDraft) return;
+        const p = b.dataset.lePreset as 'default' | 'big' | 'lefty';
+        this.layoutDraft = createTouchPreset(p, this.layoutDraft.mode);
+        audio.playSfx('slot');
+        this.renderLayoutEditor();
+      });
+    });
+    this.layoutEditorLayer.querySelector('#ov-le-reset')?.addEventListener('click', () => {
+      this.layoutDraft = createDefaultTouchLayout('joystick');
+      audio.playSfx('slot');
+      this.renderLayoutEditor();
+    });
+
+    const scaleIn = this.layoutEditorLayer.querySelector('#ov-le-scale') as HTMLInputElement | null;
+    const scaleVal = this.layoutEditorLayer.querySelector('#ov-le-scale-val');
+    scaleIn?.addEventListener('input', () => {
+      if (!this.layoutDraft) return;
+      const pct = Number(scaleIn.value);
+      this.layoutDraft[this.layoutEditorSelected].scale = pct / 100;
+      this.layoutDraft.customized = true;
+      if (scaleVal) scaleVal.textContent = `${pct}%`;
+      const h = this.layoutEditorLayer.querySelector(`[data-le-key="${this.layoutEditorSelected}"]`) as HTMLElement | null;
+      if (h) h.style.transform = `translate(-50%,-50%) scale(${pct / 100})`;
+    });
+
+    const opIn = this.layoutEditorLayer.querySelector('#ov-le-op') as HTMLInputElement | null;
+    const opVal = this.layoutEditorLayer.querySelector('#ov-le-op-val');
+    opIn?.addEventListener('input', () => {
+      if (!this.layoutDraft) return;
+      const pct = Number(opIn.value);
+      this.layoutDraft.opacity = pct / 100;
+      if (opVal) opVal.textContent = `${pct}%`;
+      this.layoutEditorLayer.querySelectorAll<HTMLElement>('.le-handle').forEach((h) => {
+        h.style.opacity = String(pct / 100);
+      });
+    });
+
+    // Live Drag & Drop for every handle!
+    this.layoutEditorLayer.querySelectorAll<HTMLElement>('.le-handle').forEach((handle) => {
+      const key = handle.dataset.leKey as TouchControlKey;
+      let draggingId: number | null = null;
+      let moved = false;
+
+      handle.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        draggingId = e.pointerId;
+        moved = false;
+        try {
+          handle.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        if (this.layoutEditorSelected !== key) {
+          this.layoutEditorSelected = key;
+          this.layoutEditorLayer.querySelectorAll('.le-handle').forEach((el) => el.classList.remove('selected'));
+          handle.classList.add('selected');
+          const curScale = Math.round((this.layoutDraft?.[key].scale || 1) * 100);
+          if (scaleIn) scaleIn.value = String(curScale);
+          if (scaleVal) scaleVal.textContent = `${curScale}%`;
+          const lblSpan = scaleIn?.parentElement?.querySelector('span');
+          if (lblSpan && this.layoutDraft) {
+            const lbl = key === 'move' ? (this.layoutDraft.mode === 'joystick' ? '🕹️ Joystick' : '✚ D-Pad') : labels[key];
+            lblSpan.innerHTML = `📐 Ukuran (${lbl}): <b id="ov-le-scale-val">${curScale}%</b>`;
+          }
+        }
+      });
+
+      handle.addEventListener('pointermove', (e) => {
+        if (draggingId !== e.pointerId || !this.layoutDraft) return;
+        e.preventDefault();
+        moved = true;
+        const w = Math.max(1, window.innerWidth);
+        const h = Math.max(1, window.innerHeight);
+        const nx = Math.max(6, Math.min(94, Math.round((e.clientX / w) * 1000) / 10));
+        const ny = Math.max(22, Math.min(92, Math.round((e.clientY / h) * 1000) / 10));
+        this.layoutDraft[key].x = nx;
+        this.layoutDraft[key].y = ny;
+        this.layoutDraft.customized = true;
+        handle.style.left = `${nx}%`;
+        handle.style.top = `${ny}%`;
+      });
+
+      const stopDrag = (e: PointerEvent) => {
+        if (draggingId !== e.pointerId) return;
+        draggingId = null;
+        if (moved) audio.playSfx('slot', 0.45);
+      };
+      handle.addEventListener('pointerup', stopDrag);
+      handle.addEventListener('pointercancel', stopDrag);
+    });
   }
 
   private bindTouchControls() {
@@ -377,12 +877,30 @@ export class AppUI {
       btn.addEventListener('pointercancel', stop);
     });
 
+    // Pakai button supports Tap = Normal Use, Hold >= 0.42s = Charged AoE!
     const useBtn = this.root.querySelector('#ov-touch-use') as HTMLButtonElement;
+    let useHolding = false;
     useBtn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       audio.unlock();
-      this.sceneGetter()?.triggerUse();
+      useHolding = true;
+      useBtn.classList.add('holding');
+      try {
+        useBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      this.sceneGetter()?.setChargeHolding(true);
     });
+    const endUseHold = () => {
+      if (!useHolding) return;
+      useHolding = false;
+      useBtn.classList.remove('holding');
+      this.sceneGetter()?.setChargeHolding(false);
+    };
+    useBtn.addEventListener('pointerup', endUseHold);
+    useBtn.addEventListener('pointercancel', endUseHold);
+
     const actBtn = this.root.querySelector('#ov-touch-act') as HTMLButtonElement;
     actBtn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -441,6 +959,10 @@ export class AppUI {
       }
 
       if (e.code === 'Escape') {
+        if (this.layoutEditorOpen) {
+          this.closeLayoutEditor(false);
+          return;
+        }
         if (this.dialogue) {
           this.dialogue = null;
           this.renderDialogue();
@@ -459,7 +981,7 @@ export class AppUI {
         }
       }
 
-      if (this.activeModal || this.dialogue) return;
+      if (this.activeModal || this.dialogue || this.layoutEditorOpen) return;
 
       if (e.key >= '1' && e.key <= '9') {
         this.controller.selectSlot(Number(e.key) - 1);
@@ -702,7 +1224,11 @@ export class AppUI {
   }
 
   private syncInputLock() {
-    const busy = this.activeModal !== null || this.dialogue !== null || this.fishingSession !== null;
+    const busy =
+      this.activeModal !== null ||
+      this.dialogue !== null ||
+      this.fishingSession !== null ||
+      this.layoutEditorOpen;
     const blocked = !this.controller.active || busy;
     this.controller.setModalOpen(busy);
     this.sceneGetter()?.setInputBlocked(blocked);
@@ -779,6 +1305,7 @@ export class AppUI {
     }
     this.activeModal = modal;
     this.swapFromSlot = null;
+    this.selectedGrangeSlot = null;
     if (modal === 'chest' && opts?.chestKey) {
       this.activeChestKey = opts.chestKey;
     } else if (modal !== 'chest') {
@@ -809,6 +1336,7 @@ export class AppUI {
     this.lobbyLayer.innerHTML = '';
     const touchRoot = this.root.querySelector('#ov-touch') as HTMLElement;
     touchRoot.style.display = '';
+    this.applyTouchLayout();
     this.renderHud();
     if (this.activeModal && !(this.activeModal === 'festival' && this.festivalSession?.running)) {
       this.renderModal();
@@ -827,117 +1355,372 @@ export class AppUI {
   }
 
   private renderLobby() {
-    const hasSave = Boolean(loadWorldFromStorage());
-    if (!hasSave) this.useSavedGame = false;
+    const slots = listSaveSlots();
+    const occupiedSlots = slots.filter((s) => s.exists);
+    const hasAnySave = occupiedSlots.length > 0;
+    const latestSlot = occupiedSlots.sort((a, b) => (b.day || 0) - (a.day || 0))[0];
 
-    this.lobbyLayer.innerHTML = `
-      <div class="lobby-backdrop pointer-auto">
-        <div class="cozy-panel lobby-card">
-          <div class="lobby-title">
-            <h1>🌸 Our Village</h1>
-            <p>Simulasi berkebun & hidup berdua ala Stardew Valley</p>
-          </div>
-
-          <div style="margin-bottom: 12px;">
-            <label class="field-label" for="ov-name-in">Nama Karaktermu</label>
-            <input id="ov-name-in" class="cozy-input" maxlength="16" placeholder="Mis. Raka / Nadia / Sayang" value="${this.escapeHtml(this.playerName)}" />
-          </div>
-
-          <label class="field-label">Pilih Karakter</label>
-          <div class="avatar-grid">
-            ${AVATARS.filter((a) => !a.unlockId)
-              .map(
-                (a) => `
-              <button type="button" class="avatar-opt ${this.selectedAvatar === a.id ? 'selected' : ''}" data-avatar="${a.id}">
-                <img class="pixel-img" src="${resolveIcon(`assets/chars/${a.id}_face.png`)}" alt="${a.label}" />
-                <span>${a.label}</span>
-              </button>`
-              )
-              .join('')}
-          </div>
-
-          <div class="mode-tabs">
-            <button type="button" class="mode-tab ${this.lobbyMode === 'host' ? 'active' : ''}" data-mode="host">💕 Buat Room</button>
-            <button type="button" class="mode-tab ${this.lobbyMode === 'join' ? 'active' : ''}" data-mode="join">🔑 Gabung Room</button>
-            <button type="button" class="mode-tab ${this.lobbyMode === 'solo' ? 'active' : ''}" data-mode="solo">🌱 Main Sendiri</button>
-          </div>
-
-          <div class="lobby-section">
-            ${
-              this.lobbyMode === 'host'
-                ? `
-              <div style="font-size:12px; color:var(--ink-muted); margin-bottom:10px;">
-                Buat room online gratis, lalu kirim <b>kode room</b> ke pasanganmu agar bisa berkebun bersama di satu desa!
-              </div>
-              ${
-                hasSave
-                  ? `<label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;margin-bottom:10px;cursor:pointer;">
-                      <input type="checkbox" id="ov-load-save" ${this.useSavedGame ? 'checked' : ''} />
-                      Lanjutkan kebun tersimpan
-                    </label>`
-                  : ''
-              }
-              <button id="ov-start-btn" class="cozy-btn primary" style="width:100%" ${this.lobbyBusy ? 'disabled' : ''}>
-                ${this.lobbyBusy ? '⏳ Membuat Room...' : '💕 Buat Room & Mulai Bermain'}
-              </button>
-            `
-                : this.lobbyMode === 'join'
-                  ? `
-              <label class="field-label" for="ov-code-in">Kode Room dari Pasangan</label>
-              <input id="ov-code-in" class="cozy-input" style="text-transform:uppercase;letter-spacing:1px;margin-bottom:10px;" placeholder="Contoh: MAWAR-42" value="${this.escapeHtml(this.joinCodeInput)}" />
-              <button id="ov-start-btn" class="cozy-btn primary" style="width:100%" ${this.lobbyBusy ? 'disabled' : ''}>
-                ${this.lobbyBusy ? '⏳ Menghubungkan...' : '🔑 Gabung ke Desa Pasangan'}
-              </button>
-            `
-                  : `
-              <div style="font-size:12px; color:var(--ink-muted); margin-bottom:10px;">
-                Main santai sendiri terlebih dahulu. Kebun yang tersimpan bisa tetap kamu buka sebagai Room berdua kapan saja!
-              </div>
-              ${
-                hasSave
-                  ? `<label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;margin-bottom:10px;cursor:pointer;">
-                      <input type="checkbox" id="ov-load-save" ${this.useSavedGame ? 'checked' : ''} />
-                      Lanjutkan kebun tersimpan
-                    </label>`
-                  : ''
-              }
-              <button id="ov-start-btn" class="cozy-btn green" style="width:100%">
-                🌱 Mulai Berkebun
-              </button>
-            `
-            }
-            ${this.lobbyError ? `<div class="lobby-error">${this.escapeHtml(this.lobbyError)}</div>` : ''}
-          </div>
+    const sceneBackdrop = `
+      <div class="title-scene" aria-hidden="true">
+        <div class="title-sun"></div>
+        <div class="title-cloud c1"></div>
+        <div class="title-cloud c2"></div>
+        <div class="title-cloud c3"></div>
+        <div class="title-hill h-far"></div>
+        <div class="title-hill h-mid"></div>
+        <div class="title-hill h-near"></div>
+        <div class="title-petals">
+          ${Array.from({ length: 12 })
+            .map((_, i) => `<span class="title-petal p${(i % 6) + 1}" style="left:${(i * 8.5 + 3) % 96}%;animation-delay:${(i * 0.65).toFixed(2)}s;">🌸</span>`)
+            .join('')}
         </div>
       </div>
     `;
 
-    const nameIn = this.lobbyLayer.querySelector('#ov-name-in') as HTMLInputElement;
-    nameIn.addEventListener('input', () => {
-      this.playerName = nameIn.value;
+    let cardHtml = '';
+    if (this.lobbyScreen === 'title') {
+      cardHtml = `
+        <div class="title-hero">
+          <div class="title-sprites">
+            <img class="pixel-img title-char c-left" src="${resolveIcon('assets/chars/Boy_face.png')}" alt="" />
+            <img class="pixel-img title-pet" src="${resolveIcon('assets/animals/cat_face.png')}" alt="" />
+            <img class="pixel-img title-char c-right" src="${resolveIcon('assets/chars/Princess_face.png')}" alt="" />
+          </div>
+          <div class="title-ribbon">✨ v6 • Grand Edition ✨</div>
+          <h1 class="title-logo">🌸 Our Village</h1>
+          <p class="title-tagline">Hidup santai, berkebun, berlayar &amp; membangun kenangan berdua</p>
+        </div>
+
+        <div class="title-menu-stack">
+          ${
+            hasAnySave && latestSlot
+              ? `<button id="ov-title-continue" class="cozy-btn title-btn primary">
+                   <span>▶ Lanjutkan (${this.escapeHtml(latestSlot.hostName || 'Petani')} • ${seasonEmoji(latestSlot.season || 'Musim Semi')} H${getCalendarDay(latestSlot.day || 1)})</span>
+                 </button>`
+              : ''
+          }
+          <button id="ov-title-load" class="cozy-btn title-btn ${hasAnySave ? 'green' : ''}">
+            <span>📂 Muat Game / Pilih Slot Save</span>
+            <span class="mini-pill ${hasAnySave ? 'amber' : ''}">${occupiedSlots.length}/3 Slot</span>
+          </button>
+          <button id="ov-title-new" class="cozy-btn title-btn ${hasAnySave ? '' : 'primary'}">
+            <span>🌱 Permainan Baru (Solo / Buat Room)</span>
+          </button>
+          <button id="ov-title-join" class="cozy-btn title-btn">
+            <span>💕 Gabung Room Pasangan</span>
+          </button>
+          <div class="title-sub-actions">
+            <button id="ov-title-layout" class="cozy-btn sm" style="flex:1;">🎛️ Atur Tombol Layar</button>
+            <button id="ov-title-audio" class="cozy-btn sm">${audio.isMuted() ? '🔇 Suara Mati' : '🔊 Suara Aktif'}</button>
+          </div>
+        </div>
+      `;
+    } else if (this.lobbyScreen === 'load') {
+      cardHtml = `
+        <div class="lobby-subhead">
+          <button id="ov-lobby-back" class="cozy-btn sm">← Kembali</button>
+          <h2>📂 Muat Game (3 Slot Save)</h2>
+        </div>
+        <div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;">
+          Pilih salah satu dari 3 slot dunia tersimpan. Kamu bisa melanjutkan sendiri atau langsung buka sebagai <b>Room Co-op Berdua</b>!
+        </div>
+        <div class="save-slot-list">
+          ${slots
+            .map((s) => {
+              if (!s.exists) {
+                return `
+                  <div class="save-slot-card empty">
+                    <div class="save-slot-info">
+                      <div class="save-slot-title">Slot ${s.slot + 1} — Kosong</div>
+                      <div class="save-slot-meta">Belum ada desa tersimpan di slot ini.</div>
+                    </div>
+                    <button class="cozy-btn sm green" data-new-slot="${s.slot}">+ Buat Desa Baru</button>
+                  </div>`;
+              }
+              const cday = getCalendarDay(s.day || 1);
+              const confirming = this.confirmDeleteSlot === s.slot;
+              return `
+                <div class="save-slot-card occupied">
+                  <div class="save-slot-top">
+                    <img class="pixel-img save-slot-av" src="${resolveIcon(`assets/chars/${s.hostAvatar || 'Boy'}_face.png`)}" alt="" />
+                    <div class="save-slot-info">
+                      <div class="save-slot-title">
+                        Slot ${s.slot + 1}: ${this.escapeHtml(s.hostName || 'Petani')} ${s.married ? '💍' : ''}
+                      </div>
+                      <div class="save-slot-meta">
+                        ${seasonEmoji(s.season || 'Musim Semi')} ${this.escapeHtml(s.season || 'Musim Semi')} Th.${s.year || 1} • Hari ${cday} &nbsp;•&nbsp; 💰 <b>${s.gold || 0}g</b>
+                      </div>
+                      <div class="save-slot-badges">
+                        <span class="mini-pill green">🏛️ Bundel ${s.bundlesDone || 0}/4</span>
+                        <span class="mini-pill blue">🏛️ Museum ${s.museumCount || 0}/16</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="save-slot-actions">
+                    <button class="cozy-btn sm green" data-load-solo="${s.slot}" ${this.lobbyBusy ? 'disabled' : ''}>▶ Main Solo</button>
+                    <button class="cozy-btn sm primary" data-load-host="${s.slot}" ${this.lobbyBusy ? 'disabled' : ''}>💕 Host Co-op</button>
+                    ${
+                      confirming
+                        ? `<button class="cozy-btn sm danger" data-del-confirm="${s.slot}">⚠️ Yakin Hapus?</button>
+                           <button class="cozy-btn sm" data-del-cancel="1">Batal</button>`
+                        : `<button class="cozy-btn sm" data-del-ask="${s.slot}" title="Hapus slot ini">🗑️</button>`
+                    }
+                  </div>
+                </div>`;
+            })
+            .join('')}
+        </div>
+        ${this.lobbyError ? `<div class="lobby-error">${this.escapeHtml(this.lobbyError)}</div>` : ''}
+      `;
+    } else if (this.lobbyScreen === 'new') {
+      const targetSlot = slots[this.selectedSaveSlot];
+      cardHtml = `
+        <div class="lobby-subhead">
+          <button id="ov-lobby-back" class="cozy-btn sm">← Kembali</button>
+          <h2>🌱 Permainan Baru</h2>
+        </div>
+
+        <label class="field-label">Pilih Slot Penyimpanan</label>
+        <div class="mode-tabs" style="margin-bottom:10px;">
+          ${slots
+            .map(
+              (s) => `
+              <button type="button" class="mode-tab ${this.selectedSaveSlot === s.slot ? 'active' : ''}" data-pick-slot="${s.slot}">
+                Slot ${s.slot + 1} ${s.exists ? '(Timpa)' : '(Kosong)'}
+              </button>`
+            )
+            .join('')}
+        </div>
+        ${
+          targetSlot?.exists
+            ? `<div style="font-size:11px;color:#9a3412;background:#ffedd5;border:1px solid #fdba74;border-radius:7px;padding:5px 8px;margin-bottom:9px;">
+                 ⚠️ Slot ${this.selectedSaveSlot + 1} sudah berisi desa <b>${this.escapeHtml(targetSlot.hostName || 'Petani')}</b>. Memulai baru akan menimpa slot ini.
+               </div>`
+            : ''
+        }
+
+        <div style="margin-bottom:10px;">
+          <label class="field-label" for="ov-name-in">Nama Karaktermu</label>
+          <input id="ov-name-in" class="cozy-input" maxlength="16" placeholder="Mis. Raka / Nadia / Sayang" value="${this.escapeHtml(this.playerName)}" />
+        </div>
+
+        <label class="field-label">Pilih Karakter</label>
+        <div class="avatar-grid">
+          ${AVATARS.filter((a) => !a.unlockId)
+            .map(
+              (a) => `
+            <button type="button" class="avatar-opt ${this.selectedAvatar === a.id ? 'selected' : ''}" data-avatar="${a.id}">
+              <img class="pixel-img" src="${resolveIcon(`assets/chars/${a.id}_face.png`)}" alt="${a.label}" />
+              <span>${a.label}</span>
+            </button>`
+            )
+            .join('')}
+        </div>
+
+        <div class="mode-tabs" style="grid-template-columns:1fr 1fr;">
+          <button type="button" class="mode-tab ${this.lobbyMode === 'solo' ? 'active' : ''}" data-mode="solo">🌱 Main Sendiri</button>
+          <button type="button" class="mode-tab ${this.lobbyMode === 'host' ? 'active' : ''}" data-mode="host">💕 Buat Room Berdua</button>
+        </div>
+
+        <div class="lobby-section">
+          <button id="ov-start-btn" class="cozy-btn ${this.lobbyMode === 'host' ? 'primary' : 'green'}" style="width:100%" ${this.lobbyBusy ? 'disabled' : ''}>
+            ${
+              this.lobbyBusy
+                ? '⏳ Menyiapkan Desa...'
+                : this.lobbyMode === 'host'
+                  ? '💕 Buat Room & Mulai Desa Baru'
+                  : '🌱 Mulai Desa Baru (Slot ' + (this.selectedSaveSlot + 1) + ')'
+            }
+          </button>
+          ${this.lobbyError ? `<div class="lobby-error">${this.escapeHtml(this.lobbyError)}</div>` : ''}
+        </div>
+      `;
+    } else {
+      // Join room screen
+      cardHtml = `
+        <div class="lobby-subhead">
+          <button id="ov-lobby-back" class="cozy-btn sm">← Kembali</button>
+          <h2>🔑 Gabung Room Pasangan</h2>
+        </div>
+
+        <div style="margin-bottom:10px;">
+          <label class="field-label" for="ov-name-in">Nama Karaktermu</label>
+          <input id="ov-name-in" class="cozy-input" maxlength="16" placeholder="Mis. Nadia / Sayang" value="${this.escapeHtml(this.playerName)}" />
+        </div>
+
+        <label class="field-label">Pilih Karakter</label>
+        <div class="avatar-grid">
+          ${AVATARS.filter((a) => !a.unlockId)
+            .map(
+              (a) => `
+            <button type="button" class="avatar-opt ${this.selectedAvatar === a.id ? 'selected' : ''}" data-avatar="${a.id}">
+              <img class="pixel-img" src="${resolveIcon(`assets/chars/${a.id}_face.png`)}" alt="${a.label}" />
+              <span>${a.label}</span>
+            </button>`
+            )
+            .join('')}
+        </div>
+
+        <div class="lobby-section">
+          <label class="field-label" for="ov-code-in">Kode Room dari Pasangan</label>
+          <input id="ov-code-in" class="cozy-input" style="text-transform:uppercase;letter-spacing:1.2px;margin-bottom:10px;" placeholder="Contoh: MAWAR-42" value="${this.escapeHtml(this.joinCodeInput)}" />
+          <button id="ov-start-btn" class="cozy-btn primary" style="width:100%" ${this.lobbyBusy ? 'disabled' : ''}>
+            ${this.lobbyBusy ? '⏳ Menghubungkan...' : '🔑 Gabung ke Desa Pasangan'}
+          </button>
+          ${this.lobbyError ? `<div class="lobby-error">${this.escapeHtml(this.lobbyError)}</div>` : ''}
+        </div>
+      `;
+    }
+
+    this.lobbyLayer.innerHTML = `
+      <div class="lobby-backdrop title-backdrop pointer-auto">
+        ${sceneBackdrop}
+        <div class="cozy-panel lobby-card ${this.lobbyScreen === 'title' ? 'title-card' : ''}">
+          ${cardHtml}
+        </div>
+      </div>
+    `;
+
+    // Bind Title Screen buttons
+    this.lobbyLayer.querySelector('#ov-title-continue')?.addEventListener('click', () => {
+      if (!latestSlot) return;
+      audio.unlock();
+      audio.playSfx('ui_ok');
+      const finalName = this.playerName.trim() || latestSlot.hostName || 'Petani';
+      this.controller.startSolo(finalName, latestSlot.hostAvatar || this.selectedAvatar, true, latestSlot.slot);
+    });
+    this.lobbyLayer.querySelector('#ov-title-load')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.playSfx('slot');
+      this.lobbyScreen = 'load';
+      this.confirmDeleteSlot = null;
+      this.lobbyError = '';
+      this.renderLobby();
+    });
+    this.lobbyLayer.querySelector('#ov-title-new')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.playSfx('slot');
+      const firstEmpty = slots.find((s) => !s.exists);
+      this.selectedSaveSlot = firstEmpty ? firstEmpty.slot : 0;
+      this.lobbyMode = 'solo';
+      this.lobbyScreen = 'new';
+      this.lobbyError = '';
+      this.renderLobby();
+    });
+    this.lobbyLayer.querySelector('#ov-title-join')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.playSfx('slot');
+      this.lobbyMode = 'join';
+      this.lobbyScreen = 'join';
+      this.lobbyError = '';
+      this.renderLobby();
+    });
+    this.lobbyLayer.querySelector('#ov-title-layout')?.addEventListener('click', () => {
+      audio.unlock();
+      this.openLayoutEditor();
+    });
+    this.lobbyLayer.querySelector('#ov-title-audio')?.addEventListener('click', () => {
+      audio.unlock();
+      audio.toggleMute();
+      this.renderLobby();
     });
 
+    // Back button
+    this.lobbyLayer.querySelector('#ov-lobby-back')?.addEventListener('click', () => {
+      audio.playSfx('slot');
+      this.lobbyScreen = 'title';
+      this.confirmDeleteSlot = null;
+      this.lobbyError = '';
+      this.renderLobby();
+    });
+
+    // Load Game slot actions
+    this.lobbyLayer.querySelectorAll<HTMLButtonElement>('[data-new-slot]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.selectedSaveSlot = Number(b.dataset.newSlot) as 0 | 1 | 2;
+        this.lobbyMode = 'solo';
+        this.lobbyScreen = 'new';
+        this.renderLobby();
+      });
+    });
+    this.lobbyLayer.querySelectorAll<HTMLButtonElement>('[data-load-solo]').forEach((b) => {
+      b.addEventListener('click', () => {
+        audio.unlock();
+        audio.playSfx('ui_ok');
+        const slot = Number(b.dataset.loadSolo) as 0 | 1 | 2;
+        const info = slots[slot];
+        const finalName = this.playerName.trim() || info?.hostName || 'Petani';
+        this.controller.startSolo(finalName, info?.hostAvatar || this.selectedAvatar, true, slot);
+      });
+    });
+    this.lobbyLayer.querySelectorAll<HTMLButtonElement>('[data-load-host]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        audio.unlock();
+        audio.playSfx('ui_ok');
+        const slot = Number(b.dataset.loadHost) as 0 | 1 | 2;
+        const info = slots[slot];
+        const finalName = this.playerName.trim() || info?.hostName || 'Petani';
+        this.lobbyBusy = true;
+        this.lobbyError = '';
+        this.renderLobby();
+        try {
+          await this.controller.startHost(finalName, info?.hostAvatar || this.selectedAvatar, true, undefined, slot);
+          this.lobbyBusy = false;
+        } catch (err) {
+          this.lobbyBusy = false;
+          this.lobbyError = err instanceof Error ? err.message : 'Gagal membuat room.';
+          this.renderLobby();
+        }
+      });
+    });
+    this.lobbyLayer.querySelectorAll<HTMLButtonElement>('[data-del-ask]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.confirmDeleteSlot = Number(b.dataset.delAsk) as 0 | 1 | 2;
+        this.renderLobby();
+      });
+    });
+    this.lobbyLayer.querySelectorAll<HTMLButtonElement>('[data-del-cancel]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.confirmDeleteSlot = null;
+        this.renderLobby();
+      });
+    });
+    this.lobbyLayer.querySelectorAll<HTMLButtonElement>('[data-del-confirm]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const slot = Number(b.dataset.delConfirm) as 0 | 1 | 2;
+        deleteSaveSlot(slot);
+        this.confirmDeleteSlot = null;
+        audio.playSfx('ui_no');
+        this.showToast(`🗑️ Slot ${slot + 1} dihapus.`);
+        this.renderLobby();
+      });
+    });
+
+    // New / Join form bindings
+    const nameIn = this.lobbyLayer.querySelector('#ov-name-in') as HTMLInputElement | null;
+    if (nameIn) {
+      nameIn.addEventListener('input', () => {
+        this.playerName = nameIn.value;
+      });
+    }
     const codeIn = this.lobbyLayer.querySelector('#ov-code-in') as HTMLInputElement | null;
     if (codeIn) {
       codeIn.addEventListener('input', () => {
         this.joinCodeInput = codeIn.value.toUpperCase();
       });
     }
-
-    const saveChk = this.lobbyLayer.querySelector('#ov-load-save') as HTMLInputElement | null;
-    if (saveChk) {
-      saveChk.addEventListener('change', () => {
-        this.useSavedGame = saveChk.checked;
+    this.lobbyLayer.querySelectorAll<HTMLButtonElement>('[data-pick-slot]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.selectedSaveSlot = Number(b.dataset.pickSlot) as 0 | 1 | 2;
+        this.renderLobby();
       });
-    }
-
+    });
     this.lobbyLayer.querySelectorAll<HTMLButtonElement>('[data-avatar]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.selectedAvatar = btn.dataset.avatar!;
         this.renderLobby();
       });
     });
-
     this.lobbyLayer.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.lobbyMode = btn.dataset.mode as 'host' | 'join' | 'solo';
@@ -946,35 +1729,37 @@ export class AppUI {
       });
     });
 
-    const startBtn = this.lobbyLayer.querySelector('#ov-start-btn') as HTMLButtonElement;
-    startBtn.addEventListener('click', async () => {
-      audio.unlock();
-      audio.playSfx('ui_ok');
-      const finalName = this.playerName.trim() || AVATARS.find((a) => a.id === this.selectedAvatar)?.label || 'Petani';
-      this.playerName = finalName;
-      this.savePrefs();
-      this.lobbyError = '';
+    const startBtn = this.lobbyLayer.querySelector('#ov-start-btn') as HTMLButtonElement | null;
+    if (startBtn) {
+      startBtn.addEventListener('click', async () => {
+        audio.unlock();
+        audio.playSfx('ui_ok');
+        const finalName = this.playerName.trim() || AVATARS.find((a) => a.id === this.selectedAvatar)?.label || 'Petani';
+        this.playerName = finalName;
+        this.savePrefs();
+        this.lobbyError = '';
 
-      if (this.lobbyMode === 'solo') {
-        this.controller.startSolo(finalName, this.selectedAvatar, this.useSavedGame);
-        return;
-      }
-
-      this.lobbyBusy = true;
-      this.renderLobby();
-      try {
-        if (this.lobbyMode === 'host') {
-          await this.controller.startHost(finalName, this.selectedAvatar, this.useSavedGame);
-        } else {
-          await this.controller.joinRoom(this.joinCodeInput, finalName, this.selectedAvatar);
+        if (this.lobbyScreen === 'new' && this.lobbyMode === 'solo') {
+          this.controller.startSolo(finalName, this.selectedAvatar, false, this.selectedSaveSlot);
+          return;
         }
-        this.lobbyBusy = false;
-      } catch (err) {
-        this.lobbyBusy = false;
-        this.lobbyError = err instanceof Error ? err.message : 'Gagal terhubung ke room.';
+
+        this.lobbyBusy = true;
         this.renderLobby();
-      }
-    });
+        try {
+          if (this.lobbyScreen === 'new' && this.lobbyMode === 'host') {
+            await this.controller.startHost(finalName, this.selectedAvatar, false, undefined, this.selectedSaveSlot);
+          } else {
+            await this.controller.joinRoom(this.joinCodeInput, finalName, this.selectedAvatar);
+          }
+          this.lobbyBusy = false;
+        } catch (err) {
+          this.lobbyBusy = false;
+          this.lobbyError = err instanceof Error ? err.message : 'Gagal terhubung ke room.';
+          this.renderLobby();
+        }
+      });
+    }
   }
 
   private renderHud() {
@@ -990,9 +1775,17 @@ export class AppUI {
     const hpPct = Math.max(0, Math.min(100, Math.round((curHp / Math.max(1, maxHp)) * 100)));
     const showHp = me.map === 'mine' || curHp < maxHp;
     const hasPicnicBuff = me.picnicBuffDay === world.day;
+    const hasCoffeeBuff = me.coffeeBuffDay === world.day && world.minutes < (me.coffeeBuffUntil || 0);
+    const hasHighFiveBuff = me.highFivedDay === world.day && world.minutes < (me.highFiveBuffUntil || 0);
+    const buffIcons = `${hasCoffeeBuff ? '☕' : ''}${hasHighFiveBuff ? '🙌' : ''}${hasPicnicBuff ? '🧺' : ''}`;
+    const buffTextParts: string[] = [];
+    if (hasCoffeeBuff) buffTextParts.push('☕ +28%');
+    if (hasHighFiveBuff) buffTextParts.push('🙌 +18%');
+    if (hasPicnicBuff) buffTextParts.push('🧺 +15%');
     const activeSlot = me.inventory[me.selectedSlot];
     const activeDef = activeSlot ? ITEM_BY_ID[activeSlot.itemId] : null;
     const isCoop = this.controller.net.role !== 'solo';
+    const isReconnecting = this.netStatus.includes('Menyambung');
 
     const cday = getCalendarDay(world.day);
     const bdays = getBirthdayVillagers(world.day);
@@ -1003,9 +1796,43 @@ export class AppUI {
       (world.quests || []).filter((q) => canCompleteQuest(world, me, q)).length +
       (world.quests || []).filter((q) => q.status === 'available').length;
 
+    const mailCount = (world.mailGifts || []).filter((m) => !m.claimed).length;
     const letterCount = world.couple?.loveLetters?.length || 0;
-    const coupleBadge = world.couple?.married ? '💍' : letterCount > 0 ? `<span class="badge-dot">${letterCount}</span>` : '';
-    const drawerNotif = this.chatUnread + letterCount;
+    const coupleNotif = mailCount > 0 ? mailCount : letterCount;
+    const coupleBadge =
+      mailCount > 0
+        ? `<span class="badge-dot">${mailCount}</span>`
+        : world.couple?.married
+          ? '💍'
+          : letterCount > 0
+            ? `<span class="badge-dot">${letterCount}</span>`
+            : '';
+    const drawerNotif = this.chatUnread + coupleNotif;
+
+    // Live Boss HP Bar in Gua Tambang (Floor 5 Raja Slime Kristal / Floor 10 Penjaga Api Purba)
+    const activeBoss =
+      me.map === 'mine'
+        ? (world.mineMonsters || []).find((m) => m.hp > 0 && MONSTER_DEFS[m.kind]?.isBoss)
+        : undefined;
+    this.root.classList.toggle('has-boss', Boolean(activeBoss));
+    const bossDef = activeBoss ? MONSTER_DEFS[activeBoss.kind] : null;
+    const bossHpPct = activeBoss ? Math.max(0, Math.min(100, Math.round((activeBoss.hp / Math.max(1, activeBoss.maxHp)) * 100))) : 0;
+    const bossBarHtml =
+      activeBoss && bossDef
+        ? `
+          <div class="boss-bar-wrap">
+            <div class="boss-bar-card">
+              <div class="boss-bar-head">
+                <span>${activeBoss.kind === 'flam_boss' ? '🔥' : '👑'} ${this.escapeHtml(bossDef.name)}</span>
+                <span>${activeBoss.hp} / ${activeBoss.maxHp} HP</span>
+              </div>
+              <div class="boss-bar-track">
+                <div class="boss-bar-fill ${activeBoss.kind === 'flam_boss' ? 'fire' : 'slime'}" style="width:${bossHpPct}%"></div>
+              </div>
+            </div>
+          </div>
+        `
+        : '';
 
     const getToolLevel = (itemId?: string) => {
       if (!itemId) return 0;
@@ -1019,27 +1846,37 @@ export class AppUI {
     const activeQualLabel = getQualityLabel(activeSlot?.quality);
 
     const partnerChip = isCoop
-      ? partner
-        ? `<button id="ov-copy-room" class="cozy-pill partner-badge pointer-auto" title="Klik untuk salin kode room">
-             <span class="partner-dot"></span>
-             <span>💕 ${this.escapeHtml(partner.name)} • ${getMapTitle(partner.map, world)}</span>
-           </button>`
-        : `<button id="ov-copy-room" class="cozy-pill partner-badge pointer-auto" title="Klik untuk salin link/kode undangan">
+      ? isReconnecting
+        ? `<button id="ov-copy-room" class="cozy-pill partner-badge pointer-auto reconnecting" title="${this.escapeHtml(this.netStatus)}">
              <span class="partner-dot wait"></span>
-             <span>💌 Room: <b>${this.escapeHtml(this.roomCode)}</b> (Salin)</span>
+             <span>🔄 ${this.escapeHtml(this.netStatus)}</span>
            </button>`
+        : partner
+          ? `<button id="ov-copy-room" class="cozy-pill partner-badge pointer-auto" title="Klik untuk salin kode room">
+               <span class="partner-dot"></span>
+               <span>💕 ${this.escapeHtml(partner.name)} • ${getMapTitle(partner.map, world)}</span>
+             </button>`
+          : `<button id="ov-copy-room" class="cozy-pill partner-badge pointer-auto" title="Klik untuk salin link/kode undangan">
+               <span class="partner-dot wait"></span>
+               <span>💌 Room: <b>${this.escapeHtml(this.roomCode)}</b> (Salin)</span>
+             </button>`
       : '';
 
     const mobilePartnerChip = isCoop
-      ? partner
-        ? `<button id="ov-copy-room-m" class="cozy-pill partner-badge-m pointer-auto" title="Pasangan di ${getMapTitle(partner.map, world)} (Klik salin room)">
-             <span class="partner-dot"></span>
-             <span class="partner-name-m">${this.escapeHtml(partner.name)}</span>
-           </button>`
-        : `<button id="ov-copy-room-m" class="cozy-pill partner-badge-m pointer-auto" title="Salin kode room ${this.escapeHtml(this.roomCode)}">
+      ? isReconnecting
+        ? `<button id="ov-copy-room-m" class="cozy-pill partner-badge-m pointer-auto" title="${this.escapeHtml(this.netStatus)}">
              <span class="partner-dot wait"></span>
-             <span class="partner-name-m">${this.escapeHtml(this.roomCode)}</span>
+             <span class="partner-name-m">🔄 Sync</span>
            </button>`
+        : partner
+          ? `<button id="ov-copy-room-m" class="cozy-pill partner-badge-m pointer-auto" title="Pasangan di ${getMapTitle(partner.map, world)} (Klik salin room)">
+               <span class="partner-dot"></span>
+               <span class="partner-name-m">${this.escapeHtml(partner.name)}</span>
+             </button>`
+          : `<button id="ov-copy-room-m" class="cozy-pill partner-badge-m pointer-auto" title="Salin kode room ${this.escapeHtml(this.roomCode)}">
+               <span class="partner-dot wait"></span>
+               <span class="partner-name-m">${this.escapeHtml(this.roomCode)}</span>
+             </button>`
       : '';
 
     const audioLabelMobile = audio.isMuted()
@@ -1052,7 +1889,7 @@ export class AppUI {
       ? `
         <div class="cozy-panel mobile-drawer pointer-auto">
           <div class="mobile-drawer-loc">
-            <span>📍 ${getMapTitle(me.map, world)}${hasPicnicBuff ? ' • 🧺 +15% Lari' : ''}</span>
+            <span>📍 ${getMapTitle(me.map, world)}${buffTextParts.length > 0 ? ` • ${buffTextParts.join(' ')}` : ''}</span>
             ${partner ? `<span class="mobile-drawer-sub">💕 ${this.escapeHtml(partner.name)} di ${getMapTitle(partner.map, world)}</span>` : ''}
           </div>
           <button id="ov-btn-chat-m" class="mobile-drawer-item">
@@ -1064,11 +1901,14 @@ export class AppUI {
             <span>${this.minimapOpen ? '✔ Aktif' : ''}</span>
           </button>
           <button id="ov-btn-couple-m" class="mobile-drawer-item">
-            <span>💕 Buku Kita &amp; Gaya</span>
+            <span>💕 Buku Kita &amp; Polaroid</span>
             <span>${coupleBadge}</span>
           </button>
           <button id="ov-btn-craft-m" class="mobile-drawer-item">
             <span>🔨 Rakit &amp; Mesin</span>
+          </button>
+          <button id="ov-btn-layout-m" class="mobile-drawer-item">
+            <span>🎛️ Atur Tombol Layar</span>
           </button>
           <button id="ov-btn-mute-m" class="mobile-drawer-item">${audioLabelMobile}</button>
           <button id="ov-btn-menu-m" class="mobile-drawer-item">
@@ -1085,6 +1925,8 @@ export class AppUI {
       `
       : '';
 
+    const isHoldingHands = Boolean(me.holdingHandsWith);
+
     this.hudLayer.innerHTML = `
       <div class="hud-top">
         <div class="cozy-pill hud-stats pointer-auto">
@@ -1097,7 +1939,7 @@ export class AppUI {
           <span class="hud-divider"></span>
           <span class="gold-text">💰 ${world.gold}g</span>
           <span class="hud-divider hud-map-sep"></span>
-          <span class="hud-map-loc">📍 ${getMapTitle(me.map, world)}${hasPicnicBuff ? ' 🧺' : ''}</span>
+          <span class="hud-map-loc">📍 ${getMapTitle(me.map, world)}${buffIcons ? ` ${buffIcons}` : ''}</span>
           <span class="hud-divider hud-mobile-only"></span>
           <span class="mini-gauge hud-mobile-only" title="Energi: ${me.energy}/${me.maxEnergy}">
             <span>⚡</span><span class="mini-gauge-bar"><span class="mini-gauge-fill energy" style="width:${energyPct}%"></span></span><span class="mini-gauge-val">${me.energy}</span>
@@ -1119,14 +1961,14 @@ export class AppUI {
             💬 ${this.chatUnread > 0 ? `<span class="badge-dot">${this.chatUnread}</span>` : ''}
           </button>
           <button id="ov-btn-map" class="cozy-btn sm" title="Peta Mini (N)">🗺️</button>
-          <button id="ov-btn-couple" class="cozy-btn sm" title="Surat Cinta, Buku Kenangan, Gaya & Pernikahan (L)">💕 Kita ${coupleBadge}</button>
-          <button id="ov-btn-craft" class="cozy-btn sm" title="Merakit Sprinkler, Bom, Peti Bersama & Mesin (K)">🔨 Rakit</button>
+          <button id="ov-btn-couple" class="cozy-btn sm" title="Surat, Polaroid, Bingkisan Pos, Peliharaan & Gaya (L)">💕 Kita ${coupleBadge}</button>
+          <button id="ov-btn-craft" class="cozy-btn sm" title="Merakit Sprinkler, Sarang Lebah, Kopi, Bom & Peti (K)">🔨 Rakit</button>
           <button id="ov-btn-board" class="cozy-btn sm" title="Quest, Warga, Keahlian & Kalender (Q)">
             📋 Desa ${questNotifCount > 0 ? `<span class="badge-dot">${questNotifCount}</span>` : ''}
           </button>
-          <button id="ov-btn-bag" class="cozy-btn sm" title="Tas (I)">🎒 Tas</button>
+          <button id="ov-btn-bag" class="cozy-btn sm" title="Tas & Cincin (I)">🎒 Tas</button>
           <button id="ov-btn-mute" class="cozy-btn sm" title="Suara (M)">${audio.isMuted() ? '🔇' : audio.getStatus().playingBgm ? '🔊 ♪' : '🔊'}</button>
-          <button id="ov-btn-menu" class="cozy-btn sm" title="Menu, Musik & Simpan">⚙️</button>
+          <button id="ov-btn-menu" class="cozy-btn sm" title="Pengaturan, Tata Tombol & Simpan">⚙️</button>
         </div>
 
         <div class="hud-mobile-actions pointer-auto">
@@ -1141,6 +1983,8 @@ export class AppUI {
           ${mobileDrawerHtml}
         </div>
       </div>
+
+      ${bossBarHtml}
 
       <div class="cozy-pill hud-gauges pointer-auto">
         ${
@@ -1178,6 +2022,11 @@ export class AppUI {
             <button class="emote-btn" data-emote="smile" title="Senyum">😊</button>
             <button class="emote-btn" data-emote="wave" title="Panggil pasangan">👋</button>
             <button class="emote-btn" data-emote="sleep" title="Ajak tidur">💤</button>
+            <span class="emote-sep"></span>
+            <button class="emote-btn" data-paction="hug" title="Peluk Pasangan (+8⚡)">🤗</button>
+            <button class="emote-btn" data-paction="highfive" title="Tos Semangat (+18% Lari)">🙌</button>
+            <button class="emote-btn ${isHoldingHands ? 'active-pill' : ''}" data-paction="hold_hands" title="${isHoldingHands ? 'Lepas Gandengan' : 'Gandeng Tangan'}">🤝</button>
+            <button class="emote-btn" id="ov-btn-polaroid" title="Ambil Foto Polaroid Kenangan 📸">📸</button>
             ${partner ? `<button id="ov-btn-gift" class="emote-btn" style="width:auto;padding:0 7px;font-size:11px;font-weight:700;" title="Hadiahkan item yang dipegang (G)">💝 Beri</button>` : ''}
           </div>
         </div>
@@ -1230,6 +2079,7 @@ export class AppUI {
     this.hudLayer.querySelector('#ov-btn-map-m')?.addEventListener('click', () => this.toggleMinimap());
     this.hudLayer.querySelector('#ov-btn-couple-m')?.addEventListener('click', () => this.openModal('couple'));
     this.hudLayer.querySelector('#ov-btn-craft-m')?.addEventListener('click', () => this.openModal('craft'));
+    this.hudLayer.querySelector('#ov-btn-layout-m')?.addEventListener('click', () => this.openLayoutEditor());
     this.hudLayer.querySelector('#ov-btn-mute-m')?.addEventListener('click', () => {
       audio.toggleMute();
       this.renderHud();
@@ -1247,6 +2097,26 @@ export class AppUI {
         this.renderHud();
       }
       this.sceneGetter()?.triggerGift();
+    });
+
+    this.hudLayer.querySelector('#ov-btn-polaroid')?.addEventListener('click', () => {
+      audio.unlock();
+      if (this.mobileEmotesOpen) {
+        this.mobileEmotesOpen = false;
+        this.renderHud();
+      }
+      this.captureAndSavePolaroid();
+    });
+
+    this.hudLayer.querySelectorAll<HTMLButtonElement>('[data-paction]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.unlock();
+        if (this.mobileEmotesOpen) {
+          this.mobileEmotesOpen = false;
+          this.renderHud();
+        }
+        this.controller.requestPartnerAction(btn.dataset.paction as PartnerActionKind);
+      });
     });
 
     this.hudLayer.querySelectorAll<HTMLButtonElement>('[data-emote]').forEach((btn) => {
@@ -1388,6 +2258,14 @@ export class AppUI {
       this.renderMineModal(world);
     } else if (this.activeModal === 'festival') {
       this.renderFestivalModal(world);
+    } else if (this.activeModal === 'museum') {
+      this.renderMuseumModal(world, me);
+    } else if (this.activeModal === 'guild') {
+      this.renderGuildModal(world);
+    } else if (this.activeModal === 'island_boat') {
+      this.renderIslandBoatModal(world, me);
+    } else if (this.activeModal === 'house_decor') {
+      this.renderHouseDecorModal(world, me);
     } else if (this.activeModal === 'summary') {
       this.renderSummaryModal(world);
     } else if (this.activeModal === 'menu') {
@@ -1970,10 +2848,14 @@ export class AppUI {
         <div class="cozy-panel modal-card">
           <div class="modal-header">
             <h2>🧰 Peti Bersama</h2>
-            <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            <div style="display:flex;gap:5px;align-items:center;">
+              <button class="cozy-btn sm" id="ov-chest-sort" title="Rapikan & gabungkan tumpukan di peti">✨ Urutkan</button>
+              <button class="cozy-btn sm green" id="ov-chest-qstack" title="Tumpuk otomatis item yang sudah ada di peti">📥 Tumpuk Cepat</button>
+              <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            </div>
           </div>
           <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
-            Peti ini bisa dibuka kamu & pasangan kapan saja! Klik slot di peti untuk mengambil barang ke tasmu.
+            Peti ini bisa dibuka kamu &amp; pasangan kapan saja! Klik slot di peti untuk mengambil barang ke tasmu, atau klik <b>📥 Tumpuk Cepat</b> untuk memindahkan barang sejenis secara instan.
           </div>
           <div class="modal-scroll">
             <div style="font-weight:800;font-size:12px;margin-bottom:5px;">📦 Isi Peti (${chest.filter(Boolean).length}/${chest.length} terisi)</div>
@@ -2016,6 +2898,12 @@ export class AppUI {
     `;
 
     this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelector('#ov-chest-sort')?.addEventListener('click', () => {
+      this.controller.requestSortInventory(key);
+    });
+    this.modalLayer.querySelector('#ov-chest-qstack')?.addEventListener('click', () => {
+      this.controller.requestQuickStackChest(key);
+    });
     this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-cwithdraw]').forEach((b) => {
       b.addEventListener('click', () => {
         const qty = Number(b.dataset.cqty);
@@ -2037,7 +2925,8 @@ export class AppUI {
     const world = this.controller.world;
     const fishLv = me ? getSkillLevel(me, 'fishing') : 1;
     const bundleBonus = world?.fruitTreesUnlocked ? 5 : 0;
-    const barWidth = Math.min(48, Math.max(19, 34 - diff * 4 + (fishLv - 1) * 2.2 + bundleBonus));
+    const baseWidth = Math.min(48, Math.max(19, 34 - diff * 4 + (fishLv - 1) * 2.2 + bundleBonus));
+    const barWidth = world?.iridiumRodUnlocked ? Math.min(58, Math.round(baseWidth * 1.2)) : baseWidth;
     const usedBait = Boolean(data.usedBait);
 
     const session: FishingSession = {
@@ -2086,13 +2975,23 @@ export class AppUI {
   }
 
   private renderFishingWaiting() {
-    const isOcean = this.controller.getLocalPlayer()?.map === 'beach';
+    const curMap = this.controller.getLocalPlayer()?.map;
+    const locTitle =
+      curMap === 'island'
+        ? 'Memancing di Pulau Kenangan'
+        : curMap === 'beach'
+          ? 'Memancing di Pantai Selatan'
+          : 'Memancing di Kolam';
     const hasBait = Boolean(this.fishingSession?.usedBait);
+    const hasIridium = Boolean(this.controller.world?.iridiumRodUnlocked);
     this.fishingLayer.innerHTML = `
       <div class="fishing-backdrop pointer-auto">
         <div class="cozy-panel fishing-card">
-          <h3 style="margin:0 0 4px;">🎣 ${isOcean ? 'Memancing di Pantai Selatan' : 'Memancing di Kolam'}</h3>
-          ${hasBait ? `<span class="mini-pill green">🪱 Umpan Aktif (2× Lebih Cepat!)</span>` : ''}
+          <h3 style="margin:0 0 4px;">🎣 ${locTitle}</h3>
+          <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:4px;">
+            ${hasBait ? `<span class="mini-pill green">🪱 Umpan Aktif (2× Lebih Cepat!)</span>` : ''}
+            ${hasIridium ? `<span class="mini-pill amber">✨ Pancing Iridium (+20% Zona!)</span>` : ''}
+          </div>
           <div class="fish-bobber-wrap">
             <div class="fish-bobber">🛟</div>
             <div style="font-size:13px;font-weight:700;color:var(--ink-muted);">Menunggu ikan menyambar kail...</div>
@@ -2293,15 +3192,38 @@ export class AppUI {
     const inspectIdx = this.swapFromSlot !== null ? this.swapFromSlot : me.selectedSlot;
     const selSlot = me.inventory[inspectIdx];
     const selDef = selSlot ? ITEM_BY_ID[selSlot.itemId] : null;
+    const rings: [string | null, string | null] = me.rings || [null, null];
 
     this.modalLayer.innerHTML = `
       <div class="modal-backdrop pointer-auto">
         <div class="cozy-panel modal-card">
           <div class="modal-header">
-            <h2>🎒 Tas ${this.escapeHtml(me.name)}</h2>
-            <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            <h2>🎒 Tas ${this.escapeHtml(me.name)} <span class="mini-pill">${me.inventory.length} Slot</span></h2>
+            <div style="display:flex;gap:5px;align-items:center;">
+              <button class="cozy-btn sm" id="ov-bag-sort" title="Rapikan isi tas (slot 1–9 hotbar tetap terjaga!)">✨ Urutkan</button>
+              <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            </div>
           </div>
-          <div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;">
+
+          <div class="ring-equip-bar">
+            <span class="ring-bar-label">💍 Cincin Aktif:</span>
+            ${([0, 1] as const)
+              .map((rIdx) => {
+                const rid = rings[rIdx];
+                const rDef = rid ? ITEM_BY_ID[rid] : null;
+                return `
+                  <button class="ring-slot-chip ${rDef ? 'equipped' : ''}" data-unequip-ring="${rIdx}" ${rDef ? '' : 'disabled'} title="${rDef ? `${this.escapeHtml(rDef.name)} — Klik untuk melepas ke tas` : `Slot Cincin ${rIdx + 1} kosong`}">
+                    ${
+                      rDef
+                        ? `<img class="pixel-img" src="${resolveIcon(rDef.icon)}" alt="" /><span>${this.escapeHtml(rDef.name)}</span><span class="ring-x">✕</span>`
+                        : `<span style="opacity:0.65;">Slot Cincin ${rIdx + 1}</span>`
+                    }
+                  </button>`;
+              })
+              .join('')}
+          </div>
+
+          <div style="font-size:11px;color:var(--ink-muted);margin-bottom:8px;">
             Klik slot untuk melihat detail, lalu klik slot lain untuk menukar posisi (slot 1–9 muncul di Hotbar bawah).
           </div>
           <div class="modal-scroll">
@@ -2323,19 +3245,27 @@ export class AppUI {
 
             ${
               selDef
-                ? `<div style="margin-top:12px;padding:10px;border-radius:8px;background:#fff9eb;border:1px solid var(--wood-light);display:flex;align-items:center;justify-content:space-between;gap:10px;">
-                    <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                ? `<div style="margin-top:12px;padding:10px;border-radius:8px;background:#fff9eb;border:1px solid var(--wood-light);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                    <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
                       <img class="pixel-img" style="width:32px;height:32px;flex-shrink:0;" src="${resolveIcon(selDef.icon)}" alt="" />
                       <div style="min-width:0;">
                         <div style="font-weight:800;font-size:13px;">${this.escapeHtml(selDef.name)}${getQualityLabel(selSlot?.quality)}${selSlot && selSlot.qty > 1 ? ` ×${selSlot.qty}` : ''}</div>
                         <div style="font-size:11px;color:var(--ink-muted);">${this.escapeHtml(selDef.description)}${selDef.sellPrice > 0 ? ` • Nilai ${getItemSellPrice(selDef.id, selSlot?.quality)}g` : ''}</div>
                       </div>
                     </div>
-                    ${
-                      selDef.energyRestore || selDef.hpRestore
-                        ? `<button id="ov-eat-btn" class="cozy-btn sm green">🍽️ Pakai (${selDef.energyRestore ? `+${selDef.energyRestore}⚡` : ''}${selDef.energyRestore && selDef.hpRestore ? ' ' : ''}${selDef.hpRestore ? `+${selDef.hpRestore}❤️` : ''})</button>`
-                        : ''
-                    }
+                    <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                      ${
+                        selDef.category === 'ring'
+                          ? `<button class="cozy-btn sm primary" data-equip-ring="0">💍 Pasang Slot 1</button>
+                             <button class="cozy-btn sm green" data-equip-ring="1">💍 Pasang Slot 2</button>`
+                          : ''
+                      }
+                      ${
+                        selDef.energyRestore || selDef.hpRestore
+                          ? `<button id="ov-eat-btn" class="cozy-btn sm green">🍽️ Pakai (${selDef.energyRestore ? `+${selDef.energyRestore}⚡` : ''}${selDef.energyRestore && selDef.hpRestore ? ' ' : ''}${selDef.hpRestore ? `+${selDef.hpRestore}❤️` : ''})</button>`
+                          : ''
+                      }
+                    </div>
                   </div>`
                 : `<div style="margin-top:12px;padding:10px;border-radius:8px;background:#fff9eb;border:1px solid var(--wood-light);font-size:12px;color:var(--ink-muted);text-align:center;">
                     Slot kosong. Pilih item di atas untuk melihat info atau memindahkannya.
@@ -2347,6 +3277,21 @@ export class AppUI {
     `;
 
     this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelector('#ov-bag-sort')?.addEventListener('click', () => {
+      this.swapFromSlot = null;
+      this.controller.requestSortInventory();
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-unequip-ring]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.requestUnequipRing(Number(b.dataset.unequipRing) as 0 | 1);
+      });
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-equip-ring]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.requestEquipRing(inspectIdx, Number(b.dataset.equipRing) as 0 | 1);
+        this.swapFromSlot = null;
+      });
+    });
     this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-bslot]').forEach((b) => {
       b.addEventListener('click', () => {
         const idx = Number(b.dataset.bslot);
@@ -2450,13 +3395,13 @@ export class AppUI {
       <div class="modal-backdrop pointer-auto">
         <div class="cozy-panel modal-card">
           <div class="modal-header">
-            <h2>⚙️ Menu Our Village v5</h2>
+            <h2>⚙️ Pengaturan Our Village v6 <span class="mini-pill">Slot ${this.controller.activeSaveSlot + 1}</span></h2>
             <button class="cozy-btn sm" id="ov-m-close">✕</button>
           </div>
           <div class="modal-scroll" style="display:flex;flex-direction:column;gap:10px;">
             <div class="audio-box">
               <div class="audio-head">
-                <div style="font-weight:800;font-size:13px;">🎵 Musik & Efek Suara</div>
+                <div style="font-weight:800;font-size:13px;">🎵 Musik &amp; Efek Suara</div>
                 <span id="ov-audio-status" class="mini-pill ${st.muted ? '' : st.error ? 'pink' : st.playingBgm ? 'green' : 'amber'}">
                   ${this.escapeHtml(statusText)}
                 </span>
@@ -2482,21 +3427,24 @@ export class AppUI {
 
             <div class="audio-box">
               <div class="audio-head">
-                <div style="font-weight:800;font-size:13px;">📱 Kontrol Sentuh HP</div>
+                <div style="font-weight:800;font-size:13px;">📱 Kontrol &amp; Kustomisasi Tombol Layar</div>
                 <span class="mini-pill amber">${this.touchControlMode === 'joystick' ? '🕹️ Joystick Halus' : '✚ D-Pad Klasik'}</span>
               </div>
-              <div style="display:flex;gap:6px;">
+              <div style="display:flex;gap:6px;margin-bottom:6px;">
                 <button id="ov-touch-joy" class="cozy-btn sm ${this.touchControlMode === 'joystick' ? 'primary' : ''}" style="flex:1;">🕹️ Joystick 360°</button>
                 <button id="ov-touch-dpad" class="cozy-btn sm ${this.touchControlMode === 'dpad' ? 'primary' : ''}" style="flex:1;">✚ D-Pad 4 Arah</button>
               </div>
+              <button id="ov-open-layout-editor" class="cozy-btn sm green" style="width:100%;">
+                🎛️ Atur Posisi, Ukuran &amp; Transparansi Tombol Layar
+              </button>
             </div>
 
             <div style="padding:10px;border-radius:8px;background:#fff9eb;border:1px solid var(--wood-light);font-size:12px;line-height:1.55;">
-              <b>Kontrol Cepat & Peta Our Village v5:</b><br/>
-              • <b>WASD / Panah</b>: Jalan &nbsp;• <b>Spasi / Klik</b>: Pakai Alat / Pedang / Bom / Pancing / Pupuk<br/>
-              • <b>E / Enter / Klik</b>: Sapa Warga / Balai Desa / Kandang / Bengkel / Piknik / Peti Harta / Tidur<br/>
-              • <b>1–9</b>: Hotbar &nbsp;• <b>T</b>: Obrolan &nbsp;• <b>N</b>: Peta Mini &nbsp;• <b>K</b>: Rakit &nbsp;• <b>L</b>: Buku Kita &nbsp;• <b>Q</b>: Desa & Skill<br/>
-              • <b>🗺️ 7 Area</b>: Kebun Kita ↔ Rumah Kita ↔ Rumah Kaca ↔ Hutan & Onsen (Utara) ↔ Pantai (Selatan) ↔ Desa & Balai Desa (Timur) ↔ Gua Tambang 10 Lt. (Utara Desa)
+              <b>Kontrol Cepat &amp; Peta Our Village v6:</b><br/>
+              • <b>WASD / Panah</b>: Jalan &nbsp;• <b>Spasi / Pakai</b>: Pakai Alat (<b>Tahan 0.5 detik</b> untuk Charge AoE!)<br/>
+              • <b>E / Enter / Aksi</b>: Sapa Warga / Museum / Guild / Perahu / Dekorasi Rumah / Festival / Tidur<br/>
+              • <b>1–9</b>: Hotbar &nbsp;• <b>T</b>: Obrolan &nbsp;• <b>N</b>: Peta Mini &nbsp;• <b>K</b>: Rakit &nbsp;• <b>L</b>: Buku Kita &amp; Polaroid &nbsp;• <b>Q</b>: Desa &amp; Skill<br/>
+              • <b>🗺️ 8 Area</b>: Kebun Kita ↔ Rumah (Lv.1–3) ↔ Rumah Kaca ↔ Hutan &amp; Onsen ↔ Pantai &amp; Perahu ↔ <b>🏝️ Pulau Kenangan</b> ↔ Desa (Museum &amp; Guild) ↔ Gua Tambang 10 Lt. (Boss Lt.5 &amp; 10!)
             </div>
 
             ${
@@ -2511,7 +3459,7 @@ export class AppUI {
             ${
               isHost
                 ? `
-              <button id="ov-save-now" class="cozy-btn green">💾 Simpan Progres Sekarang</button>
+              <button id="ov-save-now" class="cozy-btn green">💾 Simpan ke Slot ${this.controller.activeSaveSlot + 1} Sekarang</button>
               <div style="display:flex;gap:8px;">
                 <button id="ov-export" class="cozy-btn" style="flex:1;">⬇️ Ekspor Save (.json)</button>
                 <label class="cozy-btn" style="flex:1;cursor:pointer;">
@@ -2523,13 +3471,16 @@ export class AppUI {
                 : `<div style="font-size:12px;color:var(--ink-muted);">Progres kebun disimpan otomatis oleh perangkat Host.</div>`
             }
 
-            <button id="ov-back-lobby" class="cozy-btn" style="margin-top:4px;">🏠 Kembali ke Menu Utama</button>
+            <button id="ov-back-lobby" class="cozy-btn" style="margin-top:4px;">🏠 Kembali ke Layar Judul</button>
           </div>
         </div>
       </div>
     `;
 
     this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelector('#ov-open-layout-editor')?.addEventListener('click', () => {
+      this.openLayoutEditor();
+    });
     this.modalLayer.querySelector('#ov-touch-joy')?.addEventListener('click', () => {
       this.setTouchControlMode('joystick');
       this.showToast('🕹️ Kontrol HP diubah ke Joystick Halus 360°!');
@@ -2592,7 +3543,7 @@ export class AppUI {
     this.modalLayer.querySelector('#ov-save-now')?.addEventListener('click', () => {
       if (this.controller.saveNow()) {
         audio.playSfx('ui_ok');
-        this.showToast('Progres Our Village tersimpan! 💾');
+        this.showToast(`Progres Our Village tersimpan di Slot ${this.controller.activeSaveSlot + 1}! 💾`);
       }
     });
     this.modalLayer.querySelector('#ov-export')?.addEventListener('click', () => {
@@ -2621,9 +3572,7 @@ export class AppUI {
       this.stopFishing();
       this.stopFestivalGame();
       this.stopMinimapTimer();
-      this.controller.saveNow();
-      this.controller.net.destroy();
-      this.controller.active = false;
+      this.controller.returnToTitle();
       this.activeModal = null;
       this.activeChestKey = null;
       this.dialogue = null;
@@ -2637,6 +3586,7 @@ export class AppUI {
       this.modalLayer.innerHTML = '';
       this.dialogueLayer.innerHTML = '';
       (this.root.querySelector('#ov-touch') as HTMLElement).style.display = 'none';
+      this.lobbyScreen = 'title';
       this.renderLobby();
       this.syncInputLock();
     });
@@ -2740,6 +3690,11 @@ export class AppUI {
         title: '🍓 Mesin Selai Buah',
         desc: 'Olah buah segar hasil kebun menjadi Selai Buah Kebun harum bernilai 240g!',
         btn: '⚙️ Olah',
+      },
+      coffee_maker: {
+        title: '☕ Mesin Seduh Kopi',
+        desc: 'Seduh 2× Biji Kopi Tropis menjadi Kopi Hangat (+28% kecepatan lari & +20⚡ energi)!',
+        btn: '☕ Seduh',
       },
     };
     const info = meta[kind];
@@ -2876,26 +3831,52 @@ export class AppUI {
 
     const woodHave = countItem(me, 'wood');
     const stoneHave = countItem(me, 'stone');
-    const canUpgHouse =
+    const hardwoodHave = countItem(me, 'hardwood');
+    const ironBarHave = countItem(me, 'bar_iron');
+    const canUpgHouseLv2 =
       world.houseLevel < 2 &&
       world.gold >= HOUSE_UPGRADE_COST.gold &&
       woodHave >= HOUSE_UPGRADE_COST.wood &&
       stoneHave >= HOUSE_UPGRADE_COST.stone;
+    const canUpgHouseLv3 =
+      world.houseLevel === 2 &&
+      world.gold >= HOUSE_LV3_UPGRADE_COST.gold &&
+      woodHave >= HOUSE_LV3_UPGRADE_COST.wood &&
+      hardwoodHave >= HOUSE_LV3_UPGRADE_COST.hardwood &&
+      ironBarHave >= HOUSE_LV3_UPGRADE_COST.bar_iron;
     const axeLv = me.toolLevels?.axe || 0;
     const canUnlockForest = !world.forestUnlocked && axeLv >= 2 && world.gold >= FOREST_MANUAL_UNLOCK_COST;
 
     const renderHouseTab = () => `
-      <div class="recipe-card ${canUpgHouse ? 'ready' : ''}" style="margin-bottom:10px;">
+      <div class="recipe-card ${canUpgHouseLv2 || canUpgHouseLv3 ? 'ready' : ''}" style="margin-bottom:10px;">
         <div class="recipe-head">
-          <span style="font-size:28px;width:34px;text-align:center;">🏡</span>
+          <span style="font-size:28px;width:34px;text-align:center;">${world.houseLevel >= 2 ? '🏰' : '🏡'}</span>
           <div class="shop-info">
-            <div class="shop-name">Perluas ke Villa Kita (Lv.2)</div>
-            <div class="shop-desc">Memperluas ruangan Rumah Kita dari 12×10 menjadi 16×12 dengan ruang dekorasi lebih lega untuk berdua!</div>
+            <div class="shop-name">
+              ${
+                world.houseLevel >= 3
+                  ? '🏰 Mansion Kita (Lv.3 Maksimal!)'
+                  : world.houseLevel === 2
+                    ? '🏰 Perluas ke Mansion Kita (Lv.3 — 20×15)'
+                    : '🏡 Perluas ke Villa Kita (Lv.2 — 16×12)'
+              }
+            </div>
+            <div class="shop-desc">
+              ${
+                world.houseLevel >= 3
+                  ? 'Rumah mewah 20×15 dengan ruang tamu megah! Kunjungi 🎨 Gaya & Dekorasi di dalam rumah untuk ganti Wallpaper & Lantai.'
+                  : world.houseLevel === 2
+                    ? 'Perluas Villa menjadi Mansion 20×15 super lega lengkap dengan ruang keluarga & sudut koleksi untuk berdua!'
+                    : 'Memperluas ruangan Rumah Kita dari 12×10 menjadi 16×12 dengan ruang dekorasi lebih lega untuk berdua!'
+              }
+            </div>
           </div>
           ${
-            world.houseLevel >= 2
-              ? `<span class="mini-pill green">✔ Lv.2 Aktif</span>`
-              : `<button id="ov-upg-house" class="cozy-btn sm ${canUpgHouse ? 'green' : ''}" ${canUpgHouse ? '' : 'disabled'}>🏡 Bangun</button>`
+            world.houseLevel >= 3
+              ? `<span class="mini-pill green">✨ Lv.3 Maks</span>`
+              : world.houseLevel === 2
+                ? `<button id="ov-upg-house" class="cozy-btn sm ${canUpgHouseLv3 ? 'green' : ''}" ${canUpgHouseLv3 ? '' : 'disabled'}>🏰 Bangun Lv.3</button>`
+                : `<button id="ov-upg-house" class="cozy-btn sm ${canUpgHouseLv2 ? 'green' : ''}" ${canUpgHouseLv2 ? '' : 'disabled'}>🏡 Bangun Lv.2</button>`
           }
         </div>
         ${
@@ -2905,7 +3886,14 @@ export class AppUI {
                 <span class="ing-pill ${woodHave >= HOUSE_UPGRADE_COST.wood ? 'ok' : 'miss'}">🪵 Kayu ${woodHave}/${HOUSE_UPGRADE_COST.wood}</span>
                 <span class="ing-pill ${stoneHave >= HOUSE_UPGRADE_COST.stone ? 'ok' : 'miss'}">🪨 Batu ${stoneHave}/${HOUSE_UPGRADE_COST.stone}</span>
               </div>`
-            : ''
+            : world.houseLevel === 2
+              ? `<div class="recipe-ings">
+                  <span class="ing-pill ${world.gold >= HOUSE_LV3_UPGRADE_COST.gold ? 'ok' : 'miss'}">💰 ${world.gold}/${HOUSE_LV3_UPGRADE_COST.gold}g</span>
+                  <span class="ing-pill ${woodHave >= HOUSE_LV3_UPGRADE_COST.wood ? 'ok' : 'miss'}">🪵 Kayu ${woodHave}/${HOUSE_LV3_UPGRADE_COST.wood}</span>
+                  <span class="ing-pill ${hardwoodHave >= HOUSE_LV3_UPGRADE_COST.hardwood ? 'ok' : 'miss'}">🪵 Kayu Keras ${hardwoodHave}/${HOUSE_LV3_UPGRADE_COST.hardwood}</span>
+                  <span class="ing-pill ${ironBarHave >= HOUSE_LV3_UPGRADE_COST.bar_iron ? 'ok' : 'miss'}">⛓️ Batang Besi ${ironBarHave}/${HOUSE_LV3_UPGRADE_COST.bar_iron}</span>
+                </div>`
+              : ''
         }
       </div>
 
@@ -3003,14 +3991,38 @@ export class AppUI {
     });
   }
 
-  // ---------- v4/v5: Buku Kita (Surat Cinta, Kenangan, Pernikahan & Gaya/Piknik) ----------
+  // ---------- v4/v5/v6: Buku Kita (Surat & Bingkisan Pos, Polaroid, Kenangan, Peliharaan, Pernikahan & Gaya) ----------
   private renderCoupleModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
     const couple = world.couple;
     const draftPet: PetKind = this.selectedPetDraft || couple.petKind || 'cat';
     const hasRing = countItem(me, 'wedding_ring') > 0;
     const canMarry = !couple.married && (hasRing || world.gold >= WEDDING_RING_PRICE);
+    const unclaimedMail = (world.mailGifts || []).filter((m) => !m.claimed);
+    const polaroids = couple.polaroids || [];
 
     const renderLettersTab = () => `
+      ${
+        unclaimedMail.length > 0
+          ? `<div style="font-weight:800;font-size:13px;margin-bottom:6px;">🎁 Bingkisan Pos Warga &amp; Peliharaan (${unclaimedMail.length})</div>
+             <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px;">
+               ${unclaimedMail
+                 .map((mail) => {
+                   const it = ITEM_BY_ID[mail.itemId];
+                   return `
+                   <div class="shop-row" style="background:#fff4f7;border-color:var(--rose);">
+                     ${it ? `<img class="pixel-img" src="${resolveIcon(it.icon)}" alt="" />` : '<span style="font-size:22px;">🎁</span>'}
+                     <div class="shop-info">
+                       <div class="shop-name">Dari ${this.escapeHtml(mail.fromName)} • ${mail.qty}× ${this.escapeHtml(it?.name || mail.itemId)}</div>
+                       <div class="shop-desc">${this.escapeHtml(mail.text)}</div>
+                     </div>
+                     <button class="cozy-btn sm green" data-claim-mail="${mail.id}">🎁 Ambil</button>
+                   </div>`;
+                 })
+                 .join('')}
+             </div>`
+          : ''
+      }
+
       <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
         Tinggalkan pesan manis di Kotak Pos Kita! Surat otomatis tersinkron ke pasangan saat bermain berdua 💌
       </div>
@@ -3036,13 +4048,44 @@ export class AppUI {
       }
     `;
 
+    const renderPolaroidsTab = () => `
+      <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
+        Abadikan momen spesial di kebun, Pantai, atau <b>🌅 Mercusuar Pulau Kenangan</b> ke Album Polaroid berdua!
+      </div>
+      <div style="display:flex;gap:6px;margin-bottom:12px;">
+        <input id="ov-pol-cap" class="cozy-input" maxlength="64" placeholder="Tulis keterangan foto (opsional)..." style="flex:1;" />
+        <button id="ov-pol-snap" class="cozy-btn sm primary">📸 Jepret!</button>
+      </div>
+      ${
+        polaroids.length === 0
+          ? `<div style="text-align:center;padding:24px 10px;border:1.5px dashed var(--wood-light);border-radius:10px;color:var(--ink-muted);font-size:12px;">
+               📷 Album Polaroid masih kosong.<br/>Klik <b>📸 Jepret!</b> di atas atau ikon 📸 di bar bawah untuk menyimpan foto kenangan pertama kalian!
+             </div>`
+          : `<div class="polaroid-grid">
+               ${polaroids
+                 .map(
+                   (p) => `
+                 <div class="polaroid-card">
+                   <img class="polaroid-img" src="${p.dataUrl}" alt="${this.escapeHtml(p.caption)}" />
+                   <div class="polaroid-cap">${this.escapeHtml(p.caption)}</div>
+                   <div class="polaroid-meta">
+                     <span>📍 ${this.escapeHtml(mapDisplayName(p.map))} • ${this.escapeHtml(p.season)} H${getCalendarDay(p.day)}</span>
+                     <a class="polaroid-dl" href="${p.dataUrl}" download="our-village-${p.id}.jpg" title="Unduh Foto">⬇️</a>
+                   </div>
+                 </div>`
+                 )
+                 .join('')}
+             </div>`
+      }
+    `;
+
     const renderMemoriesTab = () => `
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
         <span class="mini-pill green">🌾 Panen: ${world.totalHarvested || 0}</span>
         <span class="mini-pill blue">🎣 Ikan: ${world.totalFishCaught || 0}</span>
         <span class="mini-pill amber">⛏️ Tambang: ${world.totalMined || 0}</span>
         <span class="mini-pill pink">⚔️ Monster: ${world.totalMonstersSlain || 0}</span>
-        <span class="mini-pill">🐄 Ternak: ${(world.animals || []).length}</span>
+        <span class="mini-pill blue">🏛️ Museum: ${(world.museumDonated || []).length}/16</span>
         <span class="mini-pill pink">📋 Quest: ${world.completedQuestCount || 0}</span>
       </div>
       <div style="font-weight:800;font-size:13px;margin-bottom:6px;">📖 Linimasa Kenangan Kita (${couple.memories.length})</div>
@@ -3062,7 +4105,12 @@ export class AppUI {
     `;
 
     const renderRomanceTab = () => `
-      <div style="font-weight:800;font-size:13px;margin-bottom:6px;">🐾 Pilih Peliharaan Kebun Kita</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+        <div style="font-weight:800;font-size:13px;">🐾 Peliharaan Utama Kebun Kita</div>
+        <button id="ov-pet-follow" class="cozy-btn sm ${me.petFollowing ? 'green' : ''}">
+          ${me.petFollowing ? '🐾 Sedang Mengikuti ✔' : '🐾 Ajak Jalan-Jalan'}
+        </button>
+      </div>
       <div class="pet-grid">
         ${PET_CATALOG.map(
           (p) => `
@@ -3072,12 +4120,36 @@ export class AppUI {
           </button>`
         ).join('')}
       </div>
-      <div style="display:flex;gap:6px;margin-bottom:14px;">
+      <div style="display:flex;gap:6px;margin-bottom:12px;">
         <input id="ov-pet-name" class="cozy-input" maxlength="16" placeholder="Nama peliharaan" value="${this.escapeHtml(couple.petName || 'Miko')}" style="flex:1;" />
         <button id="ov-save-pet" class="cozy-btn sm green">🐾 Simpan</button>
       </div>
 
-      <div style="font-weight:800;font-size:13px;margin-bottom:6px;">💍 Cincin Persatuan & Upacara Pernikahan</div>
+      <div class="recipe-card ${!couple.secondPetAdopted && world.gold >= 450 ? 'ready' : ''}" style="margin-bottom:14px;">
+        <div class="recipe-head">
+          <img class="pixel-img" src="${resolveIcon('assets/animals/dog_face.png')}" alt="Bobi" />
+          <div class="shop-info">
+            <div class="shop-name">
+              🐶 ${couple.secondPetAdopted ? `Anak Anjing: ${this.escapeHtml(couple.secondPetName || 'Bobi')}` : 'Adopsi Peliharaan Ke-2 (Anak Anjing!)'}
+            </div>
+            <div class="shop-desc">
+              ${
+                couple.secondPetAdopted
+                  ? 'Tinggal ceria di Kebun Kita & kadang membawakan bingkisan pagi ke Kotak Pos!'
+                  : 'Adopsi anak anjing lucu (450g) untuk menemani peliharaan utamamu di Kebun Kita!'
+              }
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:6px;">
+          <input id="ov-dog-name" class="cozy-input" maxlength="14" placeholder="Nama anjing (mis. Bobi)" value="${this.escapeHtml(couple.secondPetName || 'Bobi')}" style="flex:1;" />
+          <button id="ov-adopt-dog" class="cozy-btn sm ${couple.secondPetAdopted ? '' : 'green'}" ${!couple.secondPetAdopted && world.gold < 450 ? 'disabled' : ''}>
+            ${couple.secondPetAdopted ? '✏️ Ubah Nama' : '🐶 Adopsi (450g)'}
+          </button>
+        </div>
+      </div>
+
+      <div style="font-weight:800;font-size:13px;margin-bottom:6px;">💍 Cincin Persatuan &amp; Upacara Pernikahan</div>
       ${
         couple.married
           ? `<div class="wedding-banner">
@@ -3091,7 +4163,7 @@ export class AppUI {
               <img class="pixel-img" style="width:36px;height:36px;margin-bottom:4px;" src="${resolveIcon('assets/items/wedding_ring.png')}" alt="" />
               <div style="font-weight:800;font-size:14px;color:var(--rose-dark);">Rayakan Upacara Pernikahan Berdua</div>
               <div style="font-size:12px;color:var(--ink-muted);margin:4px 0 10px;">
-                Berbagi Cincin Persatuan memberi bonus permanen <b>+15⚡ Maks Energi</b> untuk kalian berdua & <b>+50❤️</b> ke seluruh warga desa!
+                Berbagi Cincin Persatuan memberi bonus permanen <b>+15⚡ Maks Energi</b> untuk kalian berdua &amp; <b>+50❤️</b> ke seluruh warga desa!
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;">
                 ${
@@ -3111,12 +4183,12 @@ export class AppUI {
     const renderStyleTab = () => `
       <div style="padding:9px 11px;border-radius:9px;background:#fff4f7;border:1.5px solid var(--rose);margin-bottom:10px;font-size:12px;">
         <b>🧺 Piknik Romantis Berdua</b> ${picnicActive ? `<span class="mini-pill green" style="margin-left:4px;">✔ Buff +15% Lari Aktif!</span>` : ''}<br/>
-        <span style="color:var(--ink-muted);">Bawa 1 makanan/buah ke selimut piknik di <b>Pantai Selatan</b> atau <b>Hutan Rahasia</b> lalu tekan <b>E</b> untuk menikmati Piknik (+15% kecepatan jalan seharian, +25⚡, +30❤️ & membuka Kostum Busana Pesta!).</span>
+        <span style="color:var(--ink-muted);">Bawa 1 makanan/buah ke selimut piknik di <b>Pantai Selatan</b> atau <b>Hutan Rahasia</b>, atau kunjungi <b>🌅 Mercusuar Sunset Pulau Kenangan</b> bersama pasangan!</span>
       </div>
 
-      <div style="font-weight:800;font-size:13px;margin-bottom:6px;">👗 Ganti Kostum & Penampilan</div>
+      <div style="font-weight:800;font-size:13px;margin-bottom:6px;">👗 Ganti Kostum &amp; Penampilan</div>
       <div style="font-size:11px;color:var(--ink-muted);margin-bottom:8px;">
-        Ganti karakter kapan saja! Selesaikan tantangan Gua Tambang, Hutan Rahasia, Balai Desa, & Piknik untuk membuka 4 kostum spesial ✨
+        Ganti karakter kapan saja! Selesaikan tantangan Gua Tambang, Hutan Rahasia, Balai Desa, &amp; Piknik untuk membuka 4 kostum spesial ✨
       </div>
       <div class="avatar-grid">
         ${AVATARS.map((a) => {
@@ -3143,21 +4215,30 @@ export class AppUI {
             <h2>💕 Buku Kita ${couple.married ? '💍' : ''}</h2>
             <button class="cozy-btn sm" id="ov-m-close">✕</button>
           </div>
-          <div class="mode-tabs four" style="margin-bottom:10px;">
-            <button class="mode-tab ${this.coupleTab === 'letters' ? 'active' : ''}" data-ctab="letters">💌 Surat</button>
+          <div class="couple-quick-bar">
+            <button class="cozy-btn sm" data-cp-act="hug">🤗 Peluk</button>
+            <button class="cozy-btn sm" data-cp-act="highfive">🙌 Tos</button>
+            <button class="cozy-btn sm ${me.holdingHandsWith ? 'primary' : ''}" data-cp-act="hold_hands">🤝 ${me.holdingHandsWith ? 'Lepas' : 'Gandeng'}</button>
+            <button class="cozy-btn sm green" id="ov-cp-quick-pol">📸 Foto</button>
+          </div>
+          <div class="mode-tabs five" style="margin-bottom:10px;">
+            <button class="mode-tab ${this.coupleTab === 'letters' ? 'active' : ''}" data-ctab="letters">💌 Surat${unclaimedMail.length > 0 ? ` (${unclaimedMail.length})` : ''}</button>
+            <button class="mode-tab ${this.coupleTab === 'polaroids' ? 'active' : ''}" data-ctab="polaroids">📸 Foto (${polaroids.length})</button>
             <button class="mode-tab ${this.coupleTab === 'memories' ? 'active' : ''}" data-ctab="memories">📖 Kenangan</button>
-            <button class="mode-tab ${this.coupleTab === 'romance' ? 'active' : ''}" data-ctab="romance">🐾 & 💍</button>
+            <button class="mode-tab ${this.coupleTab === 'romance' ? 'active' : ''}" data-ctab="romance">🐾 &amp; 💍</button>
             <button class="mode-tab ${this.coupleTab === 'style' ? 'active' : ''}" data-ctab="style">👗 Gaya</button>
           </div>
           <div class="modal-scroll">
             ${
               this.coupleTab === 'letters'
                 ? renderLettersTab()
-                : this.coupleTab === 'memories'
-                  ? renderMemoriesTab()
-                  : this.coupleTab === 'romance'
-                    ? renderRomanceTab()
-                    : renderStyleTab()
+                : this.coupleTab === 'polaroids'
+                  ? renderPolaroidsTab()
+                  : this.coupleTab === 'memories'
+                    ? renderMemoriesTab()
+                    : this.coupleTab === 'romance'
+                      ? renderRomanceTab()
+                      : renderStyleTab()
             }
           </div>
         </div>
@@ -3171,6 +4252,24 @@ export class AppUI {
         this.renderModal();
       });
     });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-cp-act]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.requestPartnerAction(b.dataset.cpAct as PartnerActionKind);
+      });
+    });
+    this.modalLayer.querySelector('#ov-cp-quick-pol')?.addEventListener('click', () => {
+      this.captureAndSavePolaroid();
+      this.coupleTab = 'polaroids';
+    });
+    this.modalLayer.querySelector('#ov-pol-snap')?.addEventListener('click', () => {
+      const capIn = this.modalLayer.querySelector('#ov-pol-cap') as HTMLInputElement | null;
+      this.captureAndSavePolaroid(capIn?.value || '');
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-claim-mail]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.requestClaimMailGift(b.dataset.claimMail!);
+      });
+    });
     this.modalLayer.querySelector('#ov-letter-send')?.addEventListener('click', () => {
       const inp = this.modalLayer.querySelector('#ov-letter-in') as HTMLTextAreaElement | null;
       if (inp && inp.value.trim()) {
@@ -3178,6 +4277,13 @@ export class AppUI {
       } else {
         this.showToast('Tulis pesan cinta dulu ya 💌');
       }
+    });
+    this.modalLayer.querySelector('#ov-pet-follow')?.addEventListener('click', () => {
+      this.controller.requestTogglePetFollow();
+    });
+    this.modalLayer.querySelector('#ov-adopt-dog')?.addEventListener('click', () => {
+      const nameIn = this.modalLayer.querySelector('#ov-dog-name') as HTMLInputElement | null;
+      this.controller.requestAdoptSecondPet(nameIn?.value || 'Bobi');
     });
     this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-pet-kind]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -3207,7 +4313,7 @@ export class AppUI {
     });
   }
 
-  // ---------- v5: Lift Gua Tambang Progresif (Lantai 1..10 + Peti Harta) ----------
+  // ---------- v5/v6: Lift Gua Tambang Progresif (Lantai 1..10 + Co-op Bosses Lt.5 & Lt.10) ----------
   private renderMineModal(world: WorldState) {
     const maxUnlocked = world.maxMineFloorUnlocked || 1;
     const claimed = world.mineChestClaimedFloors || [];
@@ -3216,12 +4322,12 @@ export class AppUI {
       { fl: 2, title: 'Lantai 2 — Lorong Tembaga', desc: 'Tembaga melimpah & Slime Hijau', badge: '🪨 Tembaga' },
       { fl: 3, title: 'Lantai 3 — Ruang Besi', desc: 'Bijih Besi, Topaz & Kelelawar Biru', badge: '⛏️ Besi' },
       { fl: 4, title: 'Lantai 4 — Gua Kristal', desc: 'Bijih Besi, Permata Kecubung & Slime Es', badge: '💜 Kecubung' },
-      { fl: 5, title: 'Lantai 5 — Ruang Harta I 🎁', desc: 'Emas, Zamrud & Peti Pedang Baja (38 DMG)!', badge: claimed.includes(5) ? '✔ Peti' : '🎁 Peti!' },
+      { fl: 5, title: 'Lantai 5 — Sarang Raja Slime 👑', desc: 'MINI-BOSS Raja Slime Kristal + Peti Pedang Baja!', badge: claimed.includes(5) ? '👑 Boss' : '👑 Boss & 🎁' },
       { fl: 6, title: 'Lantai 6 — Lorong Emas', desc: 'Bijih Emas, Delima & Slime Es', badge: '✨ Emas' },
       { fl: 7, title: 'Lantai 7 — Gua Tengkorak', desc: 'Bijih Emas melimpah & Tengkorak Gua', badge: '💀 Emas' },
       { fl: 8, title: 'Lantai 8 — Ruang Zamrud', desc: 'Emas, Zamrud & Tengkorak Gua', badge: '💚 Zamrud' },
       { fl: 9, title: 'Lantai 9 — Jurang Iridium', desc: 'Bijih Iridium Langka & Roh Api!', badge: '💜 Iridium' },
-      { fl: 10, title: 'Lantai 10 — Dasar Legenda 👑', desc: 'Iridium melimpah & Peti Katana Bintang (58 DMG)!', badge: claimed.includes(10) ? '✔ Peti' : '👑 Peti!' },
+      { fl: 10, title: 'Lantai 10 — Singgasana Penjaga Api 🔥', desc: 'FINAL CO-OP BOSS Penjaga Api Purba + Peti Katana Bintang!', badge: claimed.includes(10) ? '🔥 Final Boss' : '🔥 Boss & 🎁' },
     ];
 
     this.modalLayer.innerHTML = `
@@ -3235,7 +4341,7 @@ export class AppUI {
             </div>
           </div>
           <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
-            Pecahkan batu & kalahkan monster untuk menemukan <b>🪜 Tangga Turun</b> dan membuka lantai lebih dalam! (Tertambang: <b>${world.totalMined || 0}</b> • Monster: <b>${world.totalMonstersSlain || 0}</b>)
+            Pecahkan batu &amp; kalahkan monster (dan Boss Lt.5/Lt.10!) untuk menemukan <b>🪜 Tangga Turun</b> dan membuka lantai lebih dalam! (Tertambang: <b>${world.totalMined || 0}</b> • Monster: <b>${world.totalMonstersSlain || 0}</b>)
           </div>
           <div class="modal-scroll">
             ${floors
@@ -3266,58 +4372,213 @@ export class AppUI {
     });
   }
 
-  // ---------- v4 Pillar 4: Panggung Festival Desa & Mini-Game Interaktif ----------
+  // ---------- v6 Pillar 2: 4 Distinct Seasonal Festivals (Spring Egg Hunt, Summer Soup, Autumn Grange, Winter Secret Santa) ----------
   private renderFestivalModal(world: WorldState) {
+    const me = this.controller.getLocalPlayer();
     const info = getFestivalInfo(world.day);
+    const sf = getSeasonalFestivalForWorld(world);
     const doneToday = world.couple?.festivalDoneOnDay === world.day;
     const fs = this.festivalSession;
+
+    let bodyHtml = '';
+    if (sf.mode === 'egg_hunt') {
+      bodyHtml =
+        fs && fs.running
+          ? `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 6px;font-weight:800;font-size:14px;">
+            <span id="ov-fest-score">🥚 Skor: ${fs.score}</span>
+            <span id="ov-fest-time">⏱️ ${fs.timeLeft}d</span>
+          </div>
+          <div id="ov-fest-stage" class="fest-stage flower"></div>
+          <div style="font-size:11px;color:var(--ink-muted);">Ketuk Telur Bunga yang bermunculan secepat mungkin! Telur Emas 🌟 bernilai +2 poin!</div>`
+          : fs && fs.finished
+            ? `
+          <div class="wedding-banner" style="margin:10px 0;">
+            <div style="font-size:32px;margin-bottom:4px;">🎉🥚🌸✨</div>
+            <div style="font-weight:800;font-size:18px;color:var(--rose-dark);">Skor Berburu Telur: ${fs.score} Poin!</div>
+            <div style="font-size:12px;color:var(--ink-muted);margin-top:4px;">Warga desa bersorak merayakan Festival Musim Semi!</div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button id="ov-fest-start" class="cozy-btn green" style="flex:1;">🔁 Main Lagi</button>
+            <button id="ov-fest-done" class="cozy-btn primary" style="flex:1;">Selesai</button>
+          </div>`
+            : `
+          <div class="fest-stage flower" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#341d12;padding:14px;">
+            <div style="font-size:38px;">🌸🥚🌷🌟</div>
+            <div style="font-weight:800;font-size:14px;">Berburu Telur Bunga Musim Semi!</div>
+            <div style="font-size:12px;opacity:0.9;">Ketuk telur warna-warni selama 20 detik untuk memenangkan Emas &amp; Trofi Festival!</div>
+          </div>
+          <button id="ov-fest-start" class="cozy-btn primary" style="width:100%;">🥚 Mulai Berburu Telur (20 Detik)!</button>`;
+    } else if (sf.mode === 'village_soup') {
+      const donated = world.festivalSoupDonated || {};
+      const entries = Object.entries(donated);
+      const soupScore = scoreVillageSoup(donated);
+      const ingredients = me
+        ? me.inventory
+            .map((slot, idx) => ({ slot, idx, def: slot ? ITEM_BY_ID[slot.itemId] : null }))
+            .filter((x) => x.slot && x.def && ['crop', 'food', 'fish'].includes(x.def.category))
+        : [];
+      bodyHtml = `
+        <div class="fest-soup-box">
+          <div style="font-size:30px;">🍲✨🔥</div>
+          <div style="font-weight:800;font-size:14px;">Kuali Sup Besar Desa (${entries.length} Bahan Masuk)</div>
+          <div style="font-size:12px;color:var(--ink-muted);margin:4px 0;">
+            ${
+              entries.length === 0
+                ? 'Belum ada bahan di dalam kuali. Masukkan hasil panen/ikan/masakan terbaikmu!'
+                : entries
+                    .map(([pid, d]) => {
+                      const pname = world.players[pid]?.name || 'Petani';
+                      const it = ITEM_BY_ID[d.itemId];
+                      return `<span class="mini-pill amber">${this.escapeHtml(pname)}: ${this.escapeHtml(it?.name || d.itemId)}${getQualityLabel(d.quality)}</span>`;
+                    })
+                    .join(' ')
+            }
+          </div>
+          <div style="font-size:12px;font-weight:800;color:var(--leaf-dark);margin-top:4px;">
+            Perkiraan Skor Cita Rasa: ⭐ ${soupScore} / 30 ${soupScore >= 16 ? '(Lezat Luar Biasa!)' : ''}
+          </div>
+        </div>
+
+        <div style="text-align:left;font-weight:800;font-size:12px;margin:8px 0 5px;">🎒 Pilih 1 Bahan dari Tas untuk Kuali Sup:</div>
+        <div class="modal-scroll" style="max-height:170px;text-align:left;margin-bottom:8px;">
+          ${
+            ingredients.length === 0
+              ? `<div style="font-size:12px;color:var(--ink-muted);text-align:center;padding:12px 0;">Belum ada panen/ikan/masakan di tas. Kamu tetap bisa mencicipi Sup Desa!</div>`
+              : ingredients
+                  .map(
+                    ({ slot, idx, def }) => `
+                  <div class="shop-row">
+                    <img class="pixel-img" src="${resolveIcon(def!.icon)}" alt="" />
+                    <div class="shop-info">
+                      <div class="shop-name">${this.escapeHtml(def!.name)}${getQualityLabel(slot!.quality)} ×${slot!.qty}</div>
+                      <div class="shop-desc">Nilai rasa: ${getItemSellPrice(def!.id, slot!.quality)}g</div>
+                    </div>
+                    <button class="cozy-btn sm green" data-soup-slot="${idx}">🍲 Masukkan</button>
+                  </div>`
+                  )
+                  .join('')
+          }
+        </div>
+        <button id="ov-soup-judge" class="cozy-btn primary" style="width:100%;">
+          🥄 Cicipi &amp; Nilai Sup Bersama (Skor ${Math.max(8, soupScore)})!
+        </button>
+      `;
+    } else if (sf.mode === 'grange_display') {
+      const gSlots = world.festivalGrangeSlots || [null, null, null, null, null, null];
+      const gScore = scoreGrangeDisplay(gSlots);
+      const displayable = me
+        ? me.inventory
+            .map((slot, idx) => ({ slot, idx, def: slot ? ITEM_BY_ID[slot.itemId] : null }))
+            .filter((x) => x.slot && x.def && x.def.category !== 'tool' && x.def.category !== 'weapon' && x.def.sellPrice > 0)
+        : [];
+      bodyHtml = `
+        <div style="font-weight:800;font-size:13px;margin-bottom:6px;">
+          🏆 Meja Pameran Hasil Kebun — Perkiraan Nilai: <span class="gold-text">${gScore} / 100 Poin</span>
+        </div>
+        <div class="grange-grid">
+          ${gSlots
+            .map((sl, idx) => {
+              const def = sl ? ITEM_BY_ID[sl.itemId] : null;
+              const isSel = this.selectedGrangeSlot === idx;
+              return `
+                <button class="inv-slot grange-slot ${isSel ? 'selected' : ''}" data-gslot="${idx}" title="${def ? `${this.escapeHtml(def.name)} — Klik untuk ambil kembali` : `Klik untuk memilih slot pajangan ${idx + 1}`}">
+                  <span class="inv-num">${idx + 1}</span>
+                  ${def ? `<img class="pixel-img" src="${resolveIcon(def.icon)}" alt="" />` : '<span style="font-size:12px;opacity:0.45;">+</span>'}
+                  ${qualityStarHtml(sl?.quality)}
+                </button>`;
+            })
+            .join('')}
+        </div>
+        <div style="font-size:11px;color:var(--ink-muted);margin:6px 0;">
+          ${
+            this.selectedGrangeSlot !== null
+              ? `<b>Slot Pajangan #${this.selectedGrangeSlot + 1} dipilih!</b> Pilih barang di bawah untuk dipajang:`
+              : 'Klik slot kosong di atas untuk memajang barang (atau klik barang terpajang untuk mengambilnya kembali).'
+          }
+        </div>
+        ${
+          this.selectedGrangeSlot !== null
+            ? `<div class="modal-scroll" style="max-height:150px;text-align:left;margin-bottom:8px;">
+                 ${
+                   displayable.length === 0
+                     ? `<div style="font-size:12px;color:var(--ink-muted);text-align:center;padding:10px;">Tidak ada barang di tas untuk dipajang.</div>`
+                     : displayable
+                         .map(
+                           ({ slot, idx, def }) => `
+                         <div class="shop-row">
+                           <img class="pixel-img" src="${resolveIcon(def!.icon)}" alt="" />
+                           <div class="shop-info">
+                             <div class="shop-name">${this.escapeHtml(def!.name)}${getQualityLabel(slot!.quality)}</div>
+                             <div class="shop-desc">Kategori: ${def!.category} • ${getItemSellPrice(def!.id, slot!.quality)}g</div>
+                           </div>
+                           <button class="cozy-btn sm green" data-gput="${idx}">🏆 Pajang</button>
+                         </div>`
+                         )
+                         .join('')
+                 }
+               </div>`
+            : ''
+        }
+        <button id="ov-grange-judge" class="cozy-btn primary" style="width:100%;">
+          ⚖️ Mulai Penjurian Pameran (${Math.max(10, Math.round(gScore / 3))} Poin Hadiah)!
+        </button>
+      `;
+    } else {
+      // Winter Secret Santa!
+      const recipient = VILLAGERS[(world.year || 1) % VILLAGERS.length];
+      const giftables = me
+        ? me.inventory
+            .map((slot, idx) => ({ slot, idx, def: slot ? ITEM_BY_ID[slot.itemId] : null }))
+            .filter((x) => x.slot && x.def && x.def.category !== 'tool' && x.def.category !== 'weapon')
+        : [];
+      bodyHtml = `
+        <div class="wedding-banner" style="margin-bottom:10px;background:linear-gradient(135deg,#e0f2fe,#fdf2f8);border-color:#7dd3fc;">
+          <img class="pixel-img" style="width:44px;height:44px;margin-bottom:4px;border-radius:8px;border:2px solid var(--wood-dark);" src="${resolveIcon(`assets/chars/${recipient.face}.png`)}" alt="" />
+          <div style="font-weight:800;font-size:14px;color:#0c4a6e;">🎁 Penerima Kado Rahasiamu: ${this.escapeHtml(recipient.name)}!</div>
+          <div style="font-size:11px;color:var(--ink-muted);margin-top:3px;">
+            ${this.escapeHtml(recipient.title)} • Suka: ${recipient.loves.map((id) => ITEM_BY_ID[id]?.name || id).join(', ')}
+          </div>
+        </div>
+        <div style="text-align:left;font-weight:800;font-size:12px;margin-bottom:5px;">🎒 Pilih Hadiah untuk ${this.escapeHtml(recipient.name)}:</div>
+        <div class="modal-scroll" style="max-height:160px;text-align:left;margin-bottom:8px;">
+          ${
+            giftables.length === 0
+              ? `<div style="font-size:12px;color:var(--ink-muted);text-align:center;padding:10px;">Tas belum punya kado — gunakan tombol Kado Desa di bawah!</div>`
+              : giftables
+                  .slice(0, 12)
+                  .map(
+                    ({ slot, idx, def }) => `
+                  <div class="shop-row">
+                    <img class="pixel-img" src="${resolveIcon(def!.icon)}" alt="" />
+                    <div class="shop-info">
+                      <div class="shop-name">${this.escapeHtml(def!.name)}${getQualityLabel(slot!.quality)} ×${slot!.qty}</div>
+                    </div>
+                    <button class="cozy-btn sm primary" data-santa-slot="${idx}">🎁 Berikan</button>
+                  </div>`
+                  )
+                  .join('')
+          }
+        </div>
+        <button id="ov-santa-default" class="cozy-btn green" style="width:100%;">
+          ❄️ Tukar Kado Bintang Musim Dingin (+Hadiah Misterius!)
+        </button>
+      `;
+    }
 
     this.modalLayer.innerHTML = `
       <div class="modal-backdrop pointer-auto">
         <div class="cozy-panel modal-card" style="text-align:center;">
           <div class="modal-header">
-            <h2>${info.title}</h2>
+            <h2>${sf.icon} ${this.escapeHtml(sf.name)}</h2>
             <button class="cozy-btn sm" id="ov-m-close">✕</button>
           </div>
           <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-bottom:6px;">
-            <span class="mini-pill ${info.isOfficialDay ? 'pink' : 'amber'}">${info.isOfficialDay ? '✨ Festival Resmi (Hadiah 2×!)' : '🎪 Mode Latihan Harian'}</span>
+            <span class="mini-pill ${info.isOfficialDay ? 'pink' : 'amber'}">${info.isOfficialDay ? '✨ Hari Festival Resmi (Hadiah 2×!)' : '🎪 Mode Latihan Musiman'}</span>
             ${doneToday ? `<span class="mini-pill green">✔ Hadiah hari ini sudah diklaim</span>` : ''}
           </div>
-          <div style="font-size:12px;color:var(--ink-muted);margin-bottom:6px;">${info.subtitle}</div>
-
-          ${
-            fs && fs.running
-              ? `
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 6px;font-weight:800;font-size:14px;">
-              <span id="ov-fest-score">⭐ Skor: ${fs.score}</span>
-              <span id="ov-fest-time">⏱️ ${fs.timeLeft}d</span>
-            </div>
-            <div id="ov-fest-stage" class="fest-stage ${info.theme}"></div>
-            <div style="font-size:11px;color:var(--ink-muted);">Klik / ketuk secepat mungkin! Item berkilau emas bernilai +2 poin ✨</div>
-          `
-              : fs && fs.finished
-                ? `
-            <div class="wedding-banner" style="margin:10px 0;">
-              <div style="font-size:32px;margin-bottom:4px;">🎉${info.theme === 'lantern' ? '🏮' : '🌸'}✨</div>
-              <div style="font-weight:800;font-size:18px;color:var(--rose-dark);">Skor Akhir: ${fs.score} Poin!</div>
-              <div style="font-size:12px;color:var(--ink-muted);margin-top:4px;">
-                Terima kasih sudah meramaikan panggung Alun-Alun Desa Our Village!
-              </div>
-            </div>
-            <div style="display:flex;gap:8px;">
-              <button id="ov-fest-start" class="cozy-btn green" style="flex:1;">🔁 Main Lagi</button>
-              <button id="ov-fest-done" class="cozy-btn primary" style="flex:1;">Selesai</button>
-            </div>
-          `
-                : `
-            <div class="fest-stage ${info.theme}" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:${info.theme === 'lantern' ? '#fff7d6' : '#341d12'};padding:14px;">
-              <div style="font-size:38px;">${info.theme === 'lantern' ? '🏮✨🏮' : '🌸🍓🌷'}</div>
-              <div style="font-weight:800;font-size:14px;">Siap merayakan bersama warga desa?</div>
-              <div style="font-size:12px;opacity:0.9;">Klik kelopak bunga / lentera yang bermunculan selama 18 detik!</div>
-            </div>
-            <button id="ov-fest-start" class="cozy-btn primary" style="width:100%;">🎪 Mulai Mini-Game (18 Detik)!</button>
-          `
-          }
+          <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">${this.escapeHtml(sf.description)}</div>
+          ${bodyHtml}
         </div>
       </div>
     `;
@@ -3327,16 +4588,62 @@ export class AppUI {
     this.modalLayer.querySelector('#ov-fest-start')?.addEventListener('click', () => {
       this.startFestivalGame(world);
     });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-soup-slot]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.requestFestivalSoupDonate(Number(b.dataset.soupSlot));
+      });
+    });
+    this.modalLayer.querySelector('#ov-soup-judge')?.addEventListener('click', () => {
+      const sc = Math.max(8, scoreVillageSoup(world.festivalSoupDonated || {}));
+      this.controller.requestCompleteFestival(sc);
+      this.openModal(null);
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-gslot]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const gIdx = Number(b.dataset.gslot);
+        const cur = (world.festivalGrangeSlots || [])[gIdx];
+        if (cur) {
+          this.controller.requestFestivalGrangeSet(gIdx, -1);
+          this.selectedGrangeSlot = null;
+        } else {
+          this.selectedGrangeSlot = gIdx;
+          this.renderModal();
+        }
+      });
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-gput]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (this.selectedGrangeSlot === null) return;
+        this.controller.requestFestivalGrangeSet(this.selectedGrangeSlot, Number(b.dataset.gput));
+        this.selectedGrangeSlot = null;
+      });
+    });
+    this.modalLayer.querySelector('#ov-grange-judge')?.addEventListener('click', () => {
+      const sc = Math.max(10, Math.round(scoreGrangeDisplay(world.festivalGrangeSlots || []) / 3));
+      this.controller.requestCompleteFestival(sc);
+      this.openModal(null);
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-santa-slot]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const recipient = VILLAGERS[(world.year || 1) % VILLAGERS.length];
+        this.controller.requestGiftNpc(recipient.id, Number(b.dataset.santaSlot));
+        this.controller.requestCompleteFestival(20);
+        this.openModal(null);
+      });
+    });
+    this.modalLayer.querySelector('#ov-santa-default')?.addEventListener('click', () => {
+      this.controller.requestCompleteFestival(16);
+      this.openModal(null);
+    });
   }
 
   private startFestivalGame(world: WorldState) {
     this.stopFestivalGame();
-    const info = getFestivalInfo(world.day);
     const session: FestivalSession = {
       running: true,
       finished: false,
       score: 0,
-      timeLeft: 18,
+      timeLeft: 20,
       tickTimer: null,
       spawnTimer: null,
     };
@@ -3349,14 +4656,7 @@ export class AppUI {
       if (!stage) return;
 
       const isBonus = Math.random() < 0.22;
-      const icons =
-        info.theme === 'lantern'
-          ? isBonus
-            ? ['🌟', '💛']
-            : ['🏮', '✨', '🕯️']
-          : isBonus
-            ? ['🍓', '🌟']
-            : ['🌸', '🌷', '🌼', '🌺'];
+      const icons = isBonus ? ['🌟', '🐣'] : ['🥚', '🌸', '🌷', '🎀'];
       const icon = icons[Math.floor(Math.random() * icons.length)];
 
       const btn = document.createElement('button');
@@ -3375,7 +4675,7 @@ export class AppUI {
         session.score += isBonus ? 2 : 1;
         audio.playSfx(isBonus ? 'catch' : 'harvest', 0.85);
         const scEl = this.modalLayer.querySelector('#ov-fest-score');
-        if (scEl) scEl.textContent = `⭐ Skor: ${session.score}`;
+        if (scEl) scEl.textContent = `🥚 Skor: ${session.score}`;
         btn.remove();
       });
 
@@ -3385,11 +4685,10 @@ export class AppUI {
       }, 1650);
     };
 
-    // Spawn 2 immediately so players have instant fun!
     spawnOne();
     spawnOne();
 
-    session.spawnTimer = window.setInterval(spawnOne, 560);
+    session.spawnTimer = window.setInterval(spawnOne, 540);
     session.tickTimer = window.setInterval(() => {
       if (this.festivalSession !== session) return;
       session.timeLeft -= 1;
@@ -3409,6 +4708,319 @@ export class AppUI {
         }
       }
     }, 1000);
+  }
+
+  // ---------- v6 Pillar 1: Museum Koleksi Desa (16 Items + 4 Milestones) ----------
+  private renderMuseumModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
+    const donated = new Set(world.museumDonated || []);
+    const claimed = new Set(world.museumClaimedMilestones || []);
+
+    this.modalLayer.innerHTML = `
+      <div class="modal-backdrop pointer-auto">
+        <div class="cozy-panel modal-card">
+          <div class="modal-header">
+            <h2>🏛️ Museum Koleksi Desa</h2>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="mini-pill blue">✨ ${donated.size} / ${MUSEUM_ITEMS.length} Terkumpul</span>
+              <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
+            Cangkul <b>titik tanah berkilau ✨</b>, tambang permata, &amp; pancing ikan langka untuk disumbangkan ke Museum Desa! Buka 4 hadiah legendaris!
+          </div>
+          <div class="modal-scroll">
+            <div class="museum-grid">
+              ${MUSEUM_ITEMS.map((mi) => {
+                const it = ITEM_BY_ID[mi.itemId];
+                const isDone = donated.has(mi.itemId);
+                const haveInBag = !isDone && countItem(me, mi.itemId) > 0;
+                return `
+                  <div class="museum-tile ${isDone ? 'done' : haveInBag ? 'ready' : 'missing'}" title="${this.escapeHtml(`${it?.name || mi.itemId} — ${mi.hint}`)}">
+                    <img class="pixel-img ${isDone || haveInBag ? '' : 'silhouette'}" src="${resolveIcon(it?.icon || 'assets/items/artifact_fossil.png')}" alt="" />
+                    <div class="museum-name">${isDone || haveInBag ? this.escapeHtml(it?.name || mi.itemId) : '???'}</div>
+                    ${
+                      isDone
+                        ? `<span class="mini-pill green" style="font-size:9px;padding:1px 5px;">✔ Dipajang</span>`
+                        : haveInBag
+                          ? `<button class="cozy-btn sm green" style="padding:2px 6px;font-size:10px;" data-mus-donate="${mi.itemId}">🎁 Sumbang</button>`
+                          : `<div class="museum-hint">${this.escapeHtml(mi.hint)}</div>`
+                    }
+                  </div>`;
+              }).join('')}
+            </div>
+
+            <div style="font-weight:800;font-size:13px;margin:12px 0 6px;">🏆 Hadiah Tonggak Museum</div>
+            ${MUSEUM_MILESTONES.map((ms) => {
+              const isClaimed = claimed.has(ms.count);
+              const canClaim = !isClaimed && donated.size >= ms.count;
+              return `
+                <div class="bundle-card ${isClaimed ? 'done' : canClaim ? 'ready' : ''}">
+                  <div style="flex:1;min-width:0;">
+                    <div style="font-weight:800;font-size:13px;">${this.escapeHtml(ms.title)}</div>
+                    <div style="font-size:11px;color:var(--ink-muted);">${this.escapeHtml(ms.rewardText)}</div>
+                  </div>
+                  ${
+                    isClaimed
+                      ? `<span class="mini-pill green">✔ Diklaim</span>`
+                      : `<button class="cozy-btn sm ${canClaim ? 'primary' : ''}" data-mus-claim="${ms.count}" ${canClaim ? '' : 'disabled'}>
+                           ${canClaim ? '🎁 Klaim!' : `${donated.size}/${ms.count}`}
+                         </button>`
+                  }
+                </div>`;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-mus-donate]').forEach((b) => {
+      b.addEventListener('click', () => this.controller.requestDonateMuseum(b.dataset.musDonate!));
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-mus-claim]').forEach((b) => {
+      b.addEventListener('click', () => this.controller.requestClaimMuseumMilestone(Number(b.dataset.musClaim)));
+    });
+  }
+
+  // ---------- v6 Pillar 4: Papan Guild Petualang (4 Monster Hunt Goals & Rings) ----------
+  private renderGuildModal(world: WorldState) {
+    const kills = world.monsterKills || {};
+    const claimed = new Set(world.guildClaimedIds || []);
+
+    this.modalLayer.innerHTML = `
+      <div class="modal-backdrop pointer-auto">
+        <div class="cozy-panel modal-card">
+          <div class="modal-header">
+            <h2>🛡️ Papan Guild Petualang</h2>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="mini-pill pink">⚔️ Total: ${world.totalMonstersSlain || 0}</span>
+              <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;">
+            Kalahkan monster &amp; Boss di <b>Gua Tambang</b> untuk mendapatkan <b>💍 Cincin Ajaib</b> (bisa dipasang di 2 Slot Cincin Tas!) dan Mahkota Raja Gua!
+          </div>
+          <div class="modal-scroll">
+            ${GUILD_GOALS.map((g) => {
+              const cur = g.monsterKinds.reduce((sum, mk) => sum + (kills[mk] || 0), 0);
+              const pct = Math.min(100, Math.round((cur / Math.max(1, g.target)) * 100));
+              const isDone = claimed.has(g.id);
+              const canClaim = !isDone && cur >= g.target;
+              const rew = ITEM_BY_ID[g.rewardItemId];
+              return `
+                <div class="skill-card" style="${canClaim ? 'border-color:#d97706;background:#fffbeb;' : isDone ? 'border-color:var(--leaf);background:#ecfdf5;' : ''}">
+                  <div class="skill-head">
+                    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                      ${rew ? `<img class="pixel-img" style="width:26px;height:26px;" src="${resolveIcon(rew.icon)}" alt="" />` : ''}
+                      <div>
+                        <div style="font-weight:800;font-size:13px;">${this.escapeHtml(g.title)}</div>
+                        <div style="font-size:11px;color:var(--ink-muted);">${this.escapeHtml(g.description)}</div>
+                      </div>
+                    </div>
+                    ${
+                      isDone
+                        ? `<span class="mini-pill green">✔ Selesai</span>`
+                        : `<button class="cozy-btn sm ${canClaim ? 'green' : ''}" data-guild-claim="${g.id}" ${canClaim ? '' : 'disabled'}>
+                             ${canClaim ? '🏆 Klaim!' : `${Math.min(cur, g.target)}/${g.target}`}
+                           </button>`
+                    }
+                  </div>
+                  <div class="skill-bar"><div class="skill-bar-fill" style="width:${pct}%"></div></div>
+                </div>`;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-guild-claim]').forEach((b) => {
+      b.addEventListener('click', () => this.controller.requestClaimGuild(b.dataset.guildClaim!));
+    });
+  }
+
+  // ---------- v6 Pillar 1: Perahu & Pelayaran Pulau Kenangan ----------
+  private renderIslandBoatModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
+    const repaired = Boolean(world.boatRepaired);
+    const onIsland = me.map === 'island';
+    const woodHave = countItem(me, 'wood');
+    const hwHave = countItem(me, 'hardwood');
+    const barHave = countItem(me, 'bar_iron');
+    const canRepairMats =
+      woodHave >= BOAT_REPAIR_COST.wood &&
+      hwHave >= BOAT_REPAIR_COST.hardwood &&
+      barHave >= BOAT_REPAIR_COST.bar_iron;
+    const canRepairGold = world.gold >= BOAT_REPAIR_COST.goldShortcut;
+
+    this.modalLayer.innerHTML = `
+      <div class="modal-backdrop pointer-auto">
+        <div class="cozy-panel modal-card" style="text-align:center;">
+          <div class="modal-header">
+            <h2>⛵ ${repaired ? 'Pelayaran Pulau Kenangan' : 'Perbaiki Perahu Kayu'}</h2>
+            <button class="cozy-btn sm" id="ov-m-close">✕</button>
+          </div>
+          ${
+            repaired
+              ? `
+            <div class="wedding-banner" style="background:linear-gradient(135deg,#e0f7fa,#fff8e1);border-color:#38bdf8;margin-bottom:12px;">
+              <div style="font-size:38px;margin-bottom:4px;">🏝️⛵🌅</div>
+              <div style="font-weight:800;font-size:15px;color:#0e7490;">
+                ${onIsland ? 'Siap Kembali ke Pantai Selatan?' : 'Siap Berlayar ke Pulau Kenangan?'}
+              </div>
+              <div style="font-size:12px;color:var(--ink-muted);margin-top:5px;">
+                ${
+                  onIsland
+                    ? 'Perahu layar siap mengantarmu pulang ke Pantai Selatan & Kebun Kita!'
+                    : 'Tanah subur tropis segala musim (Nanas, Kopi, Mangga!), Kelapa & Bintang Laut pantai, serta <b>🌅 Mercusuar Sunset</b> romantis menunggu!'
+                }
+              </div>
+            </div>
+            <button id="ov-sail-now" class="cozy-btn primary" style="width:100%;">
+              ⛵ ${onIsland ? 'Berlayar Pulang ke Pantai Selatan' : 'Berlayar ke Pulau Kenangan!'}
+            </button>
+          `
+              : `
+            <div class="wedding-banner" style="margin-bottom:12px;">
+              <div style="font-size:36px;margin-bottom:4px;">🔧⛵🏝️</div>
+              <div style="font-weight:800;font-size:14px;">Perahu menuju Pulau Kenangan rusak!</div>
+              <div style="font-size:12px;color:var(--ink-muted);margin:5px 0 8px;">
+                Perbaiki lambung perahu dengan bahan kayu &amp; besi, atau minta tukang kapal memperbaikinya cepat dengan Emas!
+              </div>
+              <div class="recipe-ings" style="justify-content:center;">
+                <span class="ing-pill ${woodHave >= BOAT_REPAIR_COST.wood ? 'ok' : 'miss'}">🪵 Kayu ${woodHave}/${BOAT_REPAIR_COST.wood}</span>
+                <span class="ing-pill ${hwHave >= BOAT_REPAIR_COST.hardwood ? 'ok' : 'miss'}">🪵 Kayu Keras ${hwHave}/${BOAT_REPAIR_COST.hardwood}</span>
+                <span class="ing-pill ${barHave >= BOAT_REPAIR_COST.bar_iron ? 'ok' : 'miss'}">⛓️ Batang Besi ${barHave}/${BOAT_REPAIR_COST.bar_iron}</span>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <button id="ov-boat-mats" class="cozy-btn green" ${canRepairMats ? '' : 'disabled'}>🔧 Perbaiki Pakai Bahan</button>
+              <button id="ov-boat-gold" class="cozy-btn primary" ${canRepairGold ? '' : 'disabled'}>💰 Perbaiki Cepat (${BOAT_REPAIR_COST.goldShortcut}g • Saldo: ${world.gold}g)</button>
+            </div>
+          `
+          }
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelector('#ov-boat-mats')?.addEventListener('click', () => {
+      this.controller.requestRepairBoat(false);
+    });
+    this.modalLayer.querySelector('#ov-boat-gold')?.addEventListener('click', () => {
+      this.controller.requestRepairBoat(true);
+    });
+    this.modalLayer.querySelector('#ov-sail-now')?.addEventListener('click', () => {
+      this.openModal(null);
+      this.controller.requestSailIsland(onIsland ? 'beach' : 'island');
+    });
+  }
+
+  // ---------- v6 Pillar 3: Gaya & Dekorasi Rumah (Wallpaper, Lantai, Mansion Lv.3 & Pindah Furnitur) ----------
+  private renderHouseDecorModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
+    const curWall = world.houseWallStyle || 'warm';
+    const curFloor = world.houseFloorStyle || 'wood';
+    const placedFurn = Object.entries(world.houseFurniture || {});
+
+    this.modalLayer.innerHTML = `
+      <div class="modal-backdrop pointer-auto">
+        <div class="cozy-panel modal-card">
+          <div class="modal-header">
+            <h2>🎨 Gaya &amp; Dekorasi Rumah (Lv.${world.houseLevel || 1})</h2>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="gold-text" style="font-weight:800;">💰 ${world.gold}g</span>
+              <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            </div>
+          </div>
+          <div class="modal-scroll">
+            <div style="font-weight:800;font-size:13px;margin-bottom:6px;">🖼️ Wallpaper Dinding</div>
+            <div class="style-swatch-grid">
+              ${HOUSE_WALL_STYLES.map((w) => {
+                const active = curWall === w.id;
+                const cantAfford = !active && w.price > 0 && world.gold < w.price;
+                return `
+                  <button class="style-swatch-btn ${active ? 'active' : ''}" data-set-wall="${w.id}" ${cantAfford ? 'disabled' : ''}>
+                    <span class="swatch-dot" style="background:${w.color};"></span>
+                    <div class="swatch-name">${this.escapeHtml(w.name)}</div>
+                    <span class="mini-pill ${active ? 'green' : w.price === 0 ? '' : 'amber'}">${active ? '✔ Dipakai' : w.price === 0 ? 'Gratis' : `${w.price}g`}</span>
+                  </button>`;
+              }).join('')}
+            </div>
+
+            <div style="font-weight:800;font-size:13px;margin:12px 0 6px;">🪵 Gaya Lantai</div>
+            <div class="style-swatch-grid">
+              ${HOUSE_FLOOR_STYLES.map((f) => {
+                const active = curFloor === f.id;
+                const cantAfford = !active && f.price > 0 && world.gold < f.price;
+                return `
+                  <button class="style-swatch-btn ${active ? 'active' : ''}" data-set-floor="${f.id}" ${cantAfford ? 'disabled' : ''}>
+                    <span class="swatch-dot" style="background:${f.color};"></span>
+                    <div class="swatch-name">${this.escapeHtml(f.name)}</div>
+                    <span class="mini-pill ${active ? 'green' : f.price === 0 ? '' : 'amber'}">${active ? '✔ Dipakai' : f.price === 0 ? 'Gratis' : `${f.price}g`}</span>
+                  </button>`;
+              }).join('')}
+            </div>
+
+            ${
+              world.houseLevel === 2
+                ? `<div class="recipe-card" style="margin-top:12px;">
+                     <div class="recipe-head">
+                       <span style="font-size:24px;">🏰</span>
+                       <div class="shop-info">
+                         <div class="shop-name">Upgrade ke Mansion Kita (Lv.3 — 20×15)</div>
+                         <div class="shop-desc">Butuh ${HOUSE_LV3_UPGRADE_COST.gold}g, ${HOUSE_LV3_UPGRADE_COST.wood} Kayu, ${HOUSE_LV3_UPGRADE_COST.hardwood} Kayu Keras, &amp; ${HOUSE_LV3_UPGRADE_COST.bar_iron} Batang Besi.</div>
+                       </div>
+                       <button id="ov-decor-lv3" class="cozy-btn sm green">🏰 Upgrade</button>
+                     </div>
+                   </div>`
+                : ''
+            }
+
+            <div style="font-weight:800;font-size:13px;margin:12px 0 6px;">🛋️ Furnitur Terpasang (${placedFurn.length})</div>
+            <div style="font-size:11px;color:var(--ink-muted);margin-bottom:6px;">
+              Ambil furnitur ke tas kapan saja untuk menata ulang dekorasi ruangan ${this.escapeHtml(me.name)} &amp; pasangan!
+            </div>
+            ${
+              placedFurn.length === 0
+                ? `<div style="font-size:12px;color:var(--ink-muted);text-align:center;padding:10px 0;">Belum ada furnitur terpasang. Beli di Bengkel Kang Joko lalu pilih dari Hotbar di dalam rumah!</div>`
+                : placedFurn
+                    .map(([k, f]) => {
+                      const it = ITEM_BY_ID[f.itemId];
+                      return `
+                        <div class="shop-row">
+                          ${it ? `<img class="pixel-img" src="${resolveIcon(it.icon)}" alt="" />` : ''}
+                          <div class="shop-info">
+                            <div class="shop-name">${this.escapeHtml(it?.name || f.itemId)}</div>
+                            <div class="shop-desc">Posisi petak (${k})</div>
+                          </div>
+                          <button class="cozy-btn sm" data-pick-furn="${k}">📦 Ambil ke Tas</button>
+                        </div>`;
+                    })
+                    .join('')
+            }
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-set-wall]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.requestSetHouseStyle(b.dataset.setWall as HouseWallStyle, undefined);
+      });
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-set-floor]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.requestSetHouseStyle(undefined, b.dataset.setFloor as HouseFloorStyle);
+      });
+    });
+    this.modalLayer.querySelector('#ov-decor-lv3')?.addEventListener('click', () => {
+      this.controller.requestUpgradeHouse();
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-pick-furn]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.requestPickupFurniture(b.dataset.pickFurn!);
+      });
+    });
   }
 
   private escapeHtml(s: string): string {

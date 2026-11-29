@@ -168,5 +168,32 @@
     "seedPrice": 40,
     "sellPrice": 130,
     "description": "Bunga kristal langka yang hanya mekar di Musim Dingin ❄️"
+  },
+  {
+    "id": "nanas",
+    "name": "Nanas Tropis",
+    "seedId": "seed_nanas",
+    "cropItemId": "crop_nanas",
+    "seasons": ["Musim Panas"],
+    "growDays": 5,
+    "regrowDays": 3,
+    "row": 13,
+    "seedPrice": 110,
+    "sellPrice": 260,
+    "description": "Buah tropis manis keemasan dari Pulau Kenangan! Berbuah ulang tiap 3 hari."
+  },
+  {
+    "id": "kopi",
+    "name": "Biji Kopi",
+    "seedId": "seed_kopi",
+    "cropItemId": "crop_kopi",
+    "seasons": ["Musim Semi", "Musim Panas"],
+    "growDays": 4,
+    "regrowDays": 2,
+    "row": 14,
+    "seedPrice": 95,
+    "sellPrice": 90,
+    "bonusChance": 0.4,
+    "description": "Panen Biji Kopi berulang tiap 2 hari! Seduh di Mesin Kopi untuk buff lari +28% ☕"
   }
 ]

@@ -8,9 +8,22 @@
     "role": "shopkeeper",
     "birthday": 5,
     "bio": "Penjaga Toko Benih desa yang ramah dan selalu punya stok benih terbaik untuk kebun kalian.",
-    "loves": ["crop_kentang", "snack_tea", "fruit_apple"],
-    "likes": ["crop_lobak", "crop_wortel", "crop_tomat"],
-    "giftPerk": { "hearts": 2, "itemId": "seed_stroberi", "qty": 2, "text": "Kalian rajin sekali! Ini 2 Benih Stroberi bonus dari Pak Budi — nanti bisa panen berkali-kali!" },
+    "loves": [
+      "crop_kentang",
+      "snack_tea",
+      "fruit_apple"
+    ],
+    "likes": [
+      "crop_lobak",
+      "crop_wortel",
+      "crop_tomat"
+    ],
+    "giftPerk": {
+      "hearts": 2,
+      "itemId": "seed_stroberi",
+      "qty": 2,
+      "text": "Kalian rajin sekali! Ini 2 Benih Stroberi bonus dari Pak Budi — nanti bisa panen berkali-kali!"
+    },
     "dialogues": {
       "low": [
         "Selamat datang di Alun-Alun! Kalau butuh benih atau Pupuk Subur, mampir saja ke tokoku ya.",
@@ -28,11 +41,67 @@
       ]
     },
     "schedule": [
-      { "time": 360, "map": "village", "tx": 10, "ty": 6, "dir": "down", "place": "Membuka Toko Benih", "patrolRadius": 2 },
-      { "time": 540, "map": "village", "tx": 10, "ty": 6, "dir": "down", "place": "Menjaga Toko Benih", "patrolRadius": 1 },
-      { "time": 900, "map": "village", "tx": 11, "ty": 11, "dir": "right", "place": "Berbincang dekat Sumur", "patrolRadius": 2 },
-      { "time": 1050, "map": "beach", "tx": 16, "ty": 8, "dir": "down", "place": "Menikmati Senja Pantai", "patrolRadius": 2 },
-      { "time": 1230, "map": "village", "tx": 10, "ty": 6, "dir": "down", "place": "Menutup Toko Benih", "patrolRadius": 1 }
+      {
+        "time": 360,
+        "map": "village",
+        "tx": 10,
+        "ty": 6,
+        "dir": "down",
+        "place": "Membuka Toko Benih",
+        "patrolRadius": 2
+      },
+      {
+        "time": 540,
+        "map": "village",
+        "tx": 10,
+        "ty": 6,
+        "dir": "down",
+        "place": "Menjaga Toko Benih",
+        "patrolRadius": 1
+      },
+      {
+        "time": 900,
+        "map": "village",
+        "tx": 11,
+        "ty": 11,
+        "dir": "right",
+        "place": "Berbincang dekat Sumur",
+        "patrolRadius": 2
+      },
+      {
+        "time": 1050,
+        "map": "beach",
+        "tx": 16,
+        "ty": 8,
+        "dir": "down",
+        "place": "Menikmati Senja Pantai",
+        "patrolRadius": 2
+      },
+      {
+        "time": 1230,
+        "map": "village",
+        "tx": 10,
+        "ty": 6,
+        "dir": "down",
+        "place": "Menutup Toko Benih",
+        "patrolRadius": 1
+      }
+    ],
+    "heartEvents": [
+      {
+        "hearts": 3,
+        "title": "Rahasia Benih Kakek",
+        "text": "✨ [Event Hati 3❤️] Pak Budi mengajak kalian ke belakang meja toko: \"Dulu kakekmu selalu berbagi bibit terbaik denganku. Sebagai tanda keluarga baru, ambil 3 Pupuk Subur & 2 Benih Kopi spesial ini!\"",
+        "rewardItemId": "seed_kopi",
+        "rewardQty": 2
+      },
+      {
+        "hearts": 6,
+        "title": "Warisan Toko Desa",
+        "text": "💖 [Event Hati 6❤️] Mata Pak Budi berkaca-kaca hangat: \"Melihat kalian merawat kebun berdua adalah impian terbesar desa ini. Terimalah 1 Cincin Keberuntungan pusaka keluargaku!\"",
+        "rewardItemId": "ring_luck",
+        "rewardQty": 1
+      }
     ]
   },
   {
@@ -44,9 +113,24 @@
     "role": "villager",
     "birthday": 11,
     "bio": "Nenek hangat yang gemar membuat pai stroberi, sup jamur hutan, dan onigiri untuk para warga desa.",
-    "loves": ["crop_stroberi", "crop_tulip", "snack_bread", "dish_pai_apel"],
-    "likes": ["crop_wortel", "crop_tomat", "crop_lobak", "mushroom_red"],
-    "giftPerk": { "hearts": 2, "itemId": "snack_bread", "qty": 2, "text": "Aduh, terima kasih sudah sering menyapa nenek! Ambil 2 Onigiri Hangat ini untuk bekal kalian berdua ya 💕" },
+    "loves": [
+      "crop_stroberi",
+      "crop_tulip",
+      "snack_bread",
+      "dish_pai_apel"
+    ],
+    "likes": [
+      "crop_wortel",
+      "crop_tomat",
+      "crop_lobak",
+      "mushroom_red"
+    ],
+    "giftPerk": {
+      "hearts": 2,
+      "itemId": "snack_bread",
+      "qty": 2,
+      "text": "Aduh, terima kasih sudah sering menyapa nenek! Ambil 2 Onigiri Hangat ini untuk bekal kalian berdua ya 💕"
+    },
     "dialogues": {
       "low": [
         "Senang sekali melihat pasangan muda merawat kebun itu lagi! Jangan lupa istirahat sebelum jam 02:00 malam ya, nak.",
@@ -64,12 +148,76 @@
       ]
     },
     "schedule": [
-      { "time": 360, "map": "village", "tx": 17, "ty": 7, "dir": "down", "place": "Halaman Rumah Merah", "patrolRadius": 2 },
-      { "time": 510, "map": "village", "tx": 9, "ty": 7, "dir": "up", "place": "Belanja di Toko Pak Budi", "patrolRadius": 2 },
-      { "time": 690, "map": "village", "tx": 14, "ty": 10, "dir": "left", "place": "Jalan Santai Alun-Alun", "patrolRadius": 3 },
-      { "time": 870, "map": "village", "tx": 21, "ty": 7, "dir": "up", "place": "Melihat Balai Desa", "patrolRadius": 2 },
-      { "time": 1050, "map": "beach", "tx": 10, "ty": 8, "dir": "left", "place": "Dekat Api Unggun Pantai", "patrolRadius": 2 },
-      { "time": 1230, "map": "village", "tx": 17, "ty": 7, "dir": "down", "place": "Istirahat di Rumah Merah", "patrolRadius": 1 }
+      {
+        "time": 360,
+        "map": "village",
+        "tx": 17,
+        "ty": 7,
+        "dir": "down",
+        "place": "Halaman Rumah Merah",
+        "patrolRadius": 2
+      },
+      {
+        "time": 510,
+        "map": "village",
+        "tx": 9,
+        "ty": 7,
+        "dir": "up",
+        "place": "Belanja di Toko Pak Budi",
+        "patrolRadius": 2
+      },
+      {
+        "time": 690,
+        "map": "village",
+        "tx": 14,
+        "ty": 10,
+        "dir": "left",
+        "place": "Jalan Santai Alun-Alun",
+        "patrolRadius": 3
+      },
+      {
+        "time": 870,
+        "map": "village",
+        "tx": 21,
+        "ty": 7,
+        "dir": "up",
+        "place": "Melihat Balai Desa",
+        "patrolRadius": 2
+      },
+      {
+        "time": 1050,
+        "map": "beach",
+        "tx": 10,
+        "ty": 8,
+        "dir": "left",
+        "place": "Dekat Api Unggun Pantai",
+        "patrolRadius": 2
+      },
+      {
+        "time": 1230,
+        "map": "village",
+        "tx": 17,
+        "ty": 7,
+        "dir": "down",
+        "place": "Istirahat di Rumah Merah",
+        "patrolRadius": 1
+      }
+    ],
+    "heartEvents": [
+      {
+        "hearts": 3,
+        "title": "Aroma Kopi & Pai Dapur",
+        "text": "✨ [Event Hati 3❤️] Bu Siti menyajikan 2 cangkir Kopi Hangat: \"Minum ini kalau mau lari secepat angin di kebun! Nenek sering kirim bingkisan ke Kotak Pos rumah kalian nanti ya 💕\"",
+        "rewardItemId": "coffee_cup",
+        "rewardQty": 2
+      },
+      {
+        "hearts": 6,
+        "title": "Resep Cinta Turun-Temurun",
+        "text": "💖 [Event Hati 6❤️] Bu Siti memeluk kalian berdua: \"Ini Pai Nanas Emas spesial buat makan malam romantis kalian. Semoga selalu langgeng dan hangat seperti dapur nenek!\"",
+        "rewardItemId": "dish_pai_nanas",
+        "rewardQty": 2
+      }
     ]
   },
   {
@@ -81,9 +229,23 @@
     "role": "villager",
     "birthday": 16,
     "bio": "Pengrajin kayu dan pandai besi pekerja keras yang menempa alat, pedang, serta memperbaiki jembatan desa.",
-    "loves": ["wood", "stone", "hardwood", "bar_iron"],
-    "likes": ["fiber", "crop_kentang", "ore_copper"],
-    "giftPerk": { "hearts": 2, "itemId": "wood", "qty": 12, "text": "Mantap, kawan! Ini 12 Kayu pilihan dari gudangku — simpan baik-baik buat proyek kebun kalian nanti!" },
+    "loves": [
+      "wood",
+      "stone",
+      "hardwood",
+      "bar_iron"
+    ],
+    "likes": [
+      "fiber",
+      "crop_kentang",
+      "ore_copper"
+    ],
+    "giftPerk": {
+      "hearts": 2,
+      "itemId": "wood",
+      "qty": 12,
+      "text": "Mantap, kawan! Ini 12 Kayu pilihan dari gudangku — simpan baik-baik buat proyek kebun kalian nanti!"
+    },
     "dialogues": {
       "low": [
         "Halo petani tangguh! Bawa Pedang dan Beliung kalau turun ke Gua Tambang ya — di bawah sana ada Slime & monster!",
@@ -101,11 +263,67 @@
       ]
     },
     "schedule": [
-      { "time": 360, "map": "village", "tx": 16, "ty": 17, "dir": "down", "place": "Memanaskan Bengkel", "patrolRadius": 2 },
-      { "time": 570, "map": "forest", "tx": 12, "ty": 12, "dir": "left", "place": "Mencari Kayu di Hutan", "patrolRadius": 3 },
-      { "time": 780, "map": "village", "tx": 16, "ty": 17, "dir": "down", "place": "Bekerja di Bengkel", "patrolRadius": 2 },
-      { "time": 1050, "map": "forest", "tx": 15, "ty": 7, "dir": "right", "place": "Bersantai dekat Onsen", "patrolRadius": 2 },
-      { "time": 1230, "map": "village", "tx": 16, "ty": 17, "dir": "down", "place": "Istirahat di Bengkel", "patrolRadius": 1 }
+      {
+        "time": 360,
+        "map": "village",
+        "tx": 16,
+        "ty": 17,
+        "dir": "down",
+        "place": "Memanaskan Bengkel",
+        "patrolRadius": 2
+      },
+      {
+        "time": 570,
+        "map": "forest",
+        "tx": 12,
+        "ty": 12,
+        "dir": "left",
+        "place": "Mencari Kayu di Hutan",
+        "patrolRadius": 3
+      },
+      {
+        "time": 780,
+        "map": "village",
+        "tx": 16,
+        "ty": 17,
+        "dir": "down",
+        "place": "Bekerja di Bengkel",
+        "patrolRadius": 2
+      },
+      {
+        "time": 1050,
+        "map": "forest",
+        "tx": 15,
+        "ty": 7,
+        "dir": "right",
+        "place": "Bersantai dekat Onsen",
+        "patrolRadius": 2
+      },
+      {
+        "time": 1230,
+        "map": "village",
+        "tx": 16,
+        "ty": 17,
+        "dir": "down",
+        "place": "Istirahat di Bengkel",
+        "patrolRadius": 1
+      }
+    ],
+    "heartEvents": [
+      {
+        "hearts": 3,
+        "title": "Palu Tempa & Gua Dalam",
+        "text": "✨ [Event Hati 3❤️] Kang Joko menunjukkan bekas luka di palunya: \"Di Lantai 5 ada Raja Slime, di Lantai 10 ada Penjaga Api Purba! Bawa 3 Bom Tambang buatanku ini untuk jaga-jaga!\"",
+        "rewardItemId": "bomb",
+        "rewardQty": 3
+      },
+      {
+        "hearts": 6,
+        "title": "Sahabat Pandai Besi",
+        "text": "💖 [Event Hati 6❤️] Kang Joko tertawa bangga: \"Kalian petualang terhebat di desa ini! Ambil 2 Batang Emas & 1 Cincin Cahaya hasil tempaanku — biar gua gelap selalu terang!\"",
+        "rewardItemId": "ring_glow",
+        "rewardQty": 1
+      }
     ]
   },
   {
@@ -117,9 +335,23 @@
     "role": "villager",
     "birthday": 20,
     "bio": "Gadis ceria yang merawat bunga-bunga liar, suka mencari kerang di pantai, dan meracik teh melati.",
-    "loves": ["crop_tulip", "snack_tea", "crop_stroberi", "fruit_peach"],
-    "likes": ["seed_tulip", "crop_tomat", "shell_pearl"],
-    "giftPerk": { "hearts": 2, "itemId": "seed_tulip", "qty": 4, "text": "Yeay kita makin akrab! Ini 4 Benih Tulip manis buat mempercantik kebun kalian berdua 🌸" },
+    "loves": [
+      "crop_tulip",
+      "snack_tea",
+      "crop_stroberi",
+      "fruit_peach"
+    ],
+    "likes": [
+      "seed_tulip",
+      "crop_tomat",
+      "shell_pearl"
+    ],
+    "giftPerk": {
+      "hearts": 2,
+      "itemId": "seed_tulip",
+      "qty": 4,
+      "text": "Yeay kita makin akrab! Ini 4 Benih Tulip manis buat mempercantik kebun kalian berdua 🌸"
+    },
     "dialogues": {
       "low": [
         "Haiii! Aku Mei! Suka banget deh lihat kebun sebelah akhirnya dirawat lagi 🌸",
@@ -137,12 +369,76 @@
       ]
     },
     "schedule": [
-      { "time": 360, "map": "village", "tx": 6, "ty": 14, "dir": "right", "place": "Merawat Taman Bunga", "patrolRadius": 2 },
-      { "time": 540, "map": "beach", "tx": 7, "ty": 9, "dir": "down", "place": "Mencari Kerang di Pantai", "patrolRadius": 3 },
-      { "time": 750, "map": "village", "tx": 8, "ty": 9, "dir": "down", "place": "Jalan di Alun-Alun Barat", "patrolRadius": 3 },
-      { "time": 960, "map": "village", "tx": 20, "ty": 11, "dir": "left", "place": "Pohon Sakura Timur", "patrolRadius": 2 },
-      { "time": 1140, "map": "village", "tx": 21, "ty": 7, "dir": "down", "place": "Singgah di Balai Desa", "patrolRadius": 2 },
-      { "time": 1260, "map": "village", "tx": 6, "ty": 14, "dir": "right", "place": "Taman Bunga Selatan", "patrolRadius": 1 }
+      {
+        "time": 360,
+        "map": "village",
+        "tx": 6,
+        "ty": 14,
+        "dir": "right",
+        "place": "Merawat Taman Bunga",
+        "patrolRadius": 2
+      },
+      {
+        "time": 540,
+        "map": "beach",
+        "tx": 7,
+        "ty": 9,
+        "dir": "down",
+        "place": "Mencari Kerang di Pantai",
+        "patrolRadius": 3
+      },
+      {
+        "time": 750,
+        "map": "village",
+        "tx": 8,
+        "ty": 9,
+        "dir": "down",
+        "place": "Jalan di Alun-Alun Barat",
+        "patrolRadius": 3
+      },
+      {
+        "time": 960,
+        "map": "village",
+        "tx": 20,
+        "ty": 11,
+        "dir": "left",
+        "place": "Pohon Sakura Timur",
+        "patrolRadius": 2
+      },
+      {
+        "time": 1140,
+        "map": "village",
+        "tx": 21,
+        "ty": 7,
+        "dir": "down",
+        "place": "Singgah di Balai Desa",
+        "patrolRadius": 2
+      },
+      {
+        "time": 1260,
+        "map": "village",
+        "tx": 6,
+        "ty": 14,
+        "dir": "right",
+        "place": "Taman Bunga Selatan",
+        "patrolRadius": 1
+      }
+    ],
+    "heartEvents": [
+      {
+        "hearts": 3,
+        "title": "Taman Lebah & Bunga",
+        "text": "✨ [Event Hati 3❤️] Teh Mei tersenyum ceria: \"Tahukah kalian? Kalau pasang Sarang Lebah dekat Bunga Tulip atau Matahari, madunya jadi Madu Bunga Harum yang super mahal! Ini 2 Madu Bunga buat contoh 🌸\"",
+        "rewardItemId": "honey_flower",
+        "rewardQty": 2
+      },
+      {
+        "hearts": 6,
+        "title": "Janji di Bawah Sakura",
+        "text": "💖 [Event Hati 6❤️] Kelopak sakura gugur perlahan saat Teh Mei bercerita: \"Terima kasih sudah bikin desa ini penuh warna! Ini 2 Bibit Pohon Mangga tropis buat halaman rumah kalian 💕\"",
+        "rewardItemId": "sapling_mango",
+        "rewardQty": 2
+      }
     ]
   },
   {
@@ -154,9 +450,24 @@
     "role": "villager",
     "birthday": 24,
     "bio": "Kepala desa yang teliti menjaga Balai Desa, papan pengumuman, kalender desa, dan senang mengamati bintang.",
-    "loves": ["crop_tomat", "snack_tea", "crop_stroberi", "mushroom_morel"],
-    "likes": ["crop_kentang", "wood", "stone", "gem_amethyst"],
-    "giftPerk": { "hearts": 2, "itemId": "seed_tomat", "qty": 3, "text": "Sebagai apresiasi dari desa, terimalah 3 Benih Tomat unggulan ini. Panennya berulang setiap 3 hari!" },
+    "loves": [
+      "crop_tomat",
+      "snack_tea",
+      "crop_stroberi",
+      "mushroom_morel"
+    ],
+    "likes": [
+      "crop_kentang",
+      "wood",
+      "stone",
+      "gem_amethyst"
+    ],
+    "giftPerk": {
+      "hearts": 2,
+      "itemId": "seed_tomat",
+      "qty": 3,
+      "text": "Sebagai apresiasi dari desa, terimalah 3 Benih Tomat unggulan ini. Panennya berulang setiap 3 hari!"
+    },
     "dialogues": {
       "low": [
         "Selamat datang di Our Village! Saya Arga, kepala desa di sini.",
@@ -174,11 +485,67 @@
       ]
     },
     "schedule": [
-      { "time": 360, "map": "village", "tx": 8, "ty": 8, "dir": "down", "place": "Mengecek Papan Pesanan", "patrolRadius": 2 },
-      { "time": 570, "map": "village", "tx": 21, "ty": 7, "dir": "down", "place": "Inspeksi Balai Desa", "patrolRadius": 2 },
-      { "time": 780, "map": "village", "tx": 13, "ty": 8, "dir": "down", "place": "Keliling Tengah Alun-Alun", "patrolRadius": 3 },
-      { "time": 990, "map": "beach", "tx": 13, "ty": 11, "dir": "down", "place": "Inspeksi Dermaga Pantai", "patrolRadius": 2 },
-      { "time": 1170, "map": "village", "tx": 19, "ty": 8, "dir": "right", "place": "Menatap Langit Malam", "patrolRadius": 2 }
+      {
+        "time": 360,
+        "map": "village",
+        "tx": 8,
+        "ty": 8,
+        "dir": "down",
+        "place": "Mengecek Papan Pesanan",
+        "patrolRadius": 2
+      },
+      {
+        "time": 570,
+        "map": "village",
+        "tx": 21,
+        "ty": 7,
+        "dir": "down",
+        "place": "Inspeksi Balai Desa",
+        "patrolRadius": 2
+      },
+      {
+        "time": 780,
+        "map": "village",
+        "tx": 13,
+        "ty": 8,
+        "dir": "down",
+        "place": "Keliling Tengah Alun-Alun",
+        "patrolRadius": 3
+      },
+      {
+        "time": 990,
+        "map": "beach",
+        "tx": 13,
+        "ty": 11,
+        "dir": "down",
+        "place": "Inspeksi Dermaga Pantai",
+        "patrolRadius": 2
+      },
+      {
+        "time": 1170,
+        "map": "village",
+        "tx": 19,
+        "ty": 8,
+        "dir": "right",
+        "place": "Menatap Langit Malam",
+        "patrolRadius": 2
+      }
+    ],
+    "heartEvents": [
+      {
+        "hearts": 3,
+        "title": "Arsip Sejarah Museum",
+        "text": "✨ [Event Hati 3❤️] Tuan Arga membuka laci Balai Desa: \"Di timur toko kini kita buka Museum Desa! Cangkul titik tanah berkilau untuk menggali Fosil & Relik kuno. Ini 1 Gulungan Kuno sebagai pembuka!\"",
+        "rewardItemId": "artifact_scroll",
+        "rewardQty": 1
+      },
+      {
+        "hearts": 6,
+        "title": "Kunci Kehormatan Desa",
+        "text": "💖 [Event Hati 6❤️] Tuan Arga memberi hormat hangat: \"Atas nama seluruh warga Our Village, terimalah 2 Batang Iridium langka sebagai penghargaan atas dedikasi kalian berdua!\"",
+        "rewardItemId": "bar_iridium",
+        "rewardQty": 2
+      }
     ]
   },
   {
@@ -190,9 +557,24 @@
     "role": "villager",
     "birthday": 8,
     "bio": "Anak desa yang ceria, suka main dekat sumur, lari-larian di pantai, dan mencari beri di hutan.",
-    "loves": ["crop_stroberi", "crop_wortel", "snack_bread", "wild_berry"],
-    "likes": ["crop_lobak", "crop_tulip", "fiber", "fruit_orange"],
-    "giftPerk": { "hearts": 2, "itemId": "seed_wortel", "qty": 4, "text": "Kakak baik banget! Rino nemu 4 Benih Wortel di dekat sumur, buat kakak berdua aja yaa! 🥕" },
+    "loves": [
+      "crop_stroberi",
+      "crop_wortel",
+      "snack_bread",
+      "wild_berry"
+    ],
+    "likes": [
+      "crop_lobak",
+      "crop_tulip",
+      "fiber",
+      "fruit_orange"
+    ],
+    "giftPerk": {
+      "hearts": 2,
+      "itemId": "seed_wortel",
+      "qty": 4,
+      "text": "Kakak baik banget! Rino nemu 4 Benih Wortel di dekat sumur, buat kakak berdua aja yaa! 🥕"
+    },
     "dialogues": {
       "low": [
         "Halo Kak! Kucing oranye Miko di kebun kalian lucu banget yaa, sudah dielus hari ini belum?",
@@ -210,11 +592,67 @@
       ]
     },
     "schedule": [
-      { "time": 360, "map": "village", "tx": 11, "ty": 13, "dir": "down", "place": "Main dekat Sumur", "patrolRadius": 3 },
-      { "time": 540, "map": "village", "tx": 4, "ty": 11, "dir": "left", "place": "Gerbang Barat Desa", "patrolRadius": 2 },
-      { "time": 690, "map": "beach", "tx": 13, "ty": 8, "dir": "down", "place": "Kejar Ombak di Pantai", "patrolRadius": 3 },
-      { "time": 900, "map": "forest", "tx": 9, "ty": 11, "dir": "right", "place": "Cari Beri di Hutan", "patrolRadius": 3 },
-      { "time": 1110, "map": "village", "tx": 18, "ty": 7, "dir": "down", "place": "Main di Halaman Bu Siti", "patrolRadius": 2 }
+      {
+        "time": 360,
+        "map": "village",
+        "tx": 11,
+        "ty": 13,
+        "dir": "down",
+        "place": "Main dekat Sumur",
+        "patrolRadius": 3
+      },
+      {
+        "time": 540,
+        "map": "village",
+        "tx": 4,
+        "ty": 11,
+        "dir": "left",
+        "place": "Gerbang Barat Desa",
+        "patrolRadius": 2
+      },
+      {
+        "time": 690,
+        "map": "beach",
+        "tx": 13,
+        "ty": 8,
+        "dir": "down",
+        "place": "Kejar Ombak di Pantai",
+        "patrolRadius": 3
+      },
+      {
+        "time": 900,
+        "map": "forest",
+        "tx": 9,
+        "ty": 11,
+        "dir": "right",
+        "place": "Cari Beri di Hutan",
+        "patrolRadius": 3
+      },
+      {
+        "time": 1110,
+        "map": "village",
+        "tx": 18,
+        "ty": 7,
+        "dir": "down",
+        "place": "Main di Halaman Bu Siti",
+        "patrolRadius": 2
+      }
+    ],
+    "heartEvents": [
+      {
+        "hearts": 3,
+        "title": "Harta Karun Pasir Pantai",
+        "text": "✨ [Event Hati 3❤️] Rino berlari gembira membawa kantong pasir: \"Kak! Tadi aku nemu Fosil Purba & Bintang Laut di pantai! Buat kakak sumbangin ke Museum yaa!\"",
+        "rewardItemId": "artifact_fossil",
+        "rewardQty": 1
+      },
+      {
+        "hearts": 6,
+        "title": "Sahabat Petualang Sejati",
+        "text": "💖 [Event Hati 6❤️] Rino tos tinggi dengan kalian: \"Kalau udah benerin Perahu di Pantai, ajak Rino cerita tentang Mercusuar Pulau Kenangan ya! Ini 2 Es Kelapa Tropis buat kakak berdua!\"",
+        "rewardItemId": "dish_es_kelapa",
+        "rewardQty": 2
+      }
     ]
   }
 ]

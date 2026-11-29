@@ -20,6 +20,7 @@ export interface NetCallbacks {
   onPartnerDisconnected: () => void;
   onMessage: (msg: NetMessage) => void;
   onError: (err: string) => void;
+  onReconnecting?: (attempt: number, maxAttempts: number) => void;
 }
 
 export class CoopNet {
@@ -28,14 +29,142 @@ export class CoopNet {
   public role: 'solo' | 'host' | 'guest' = 'solo';
   public roomCode = '';
   public connected = false;
+  public reconnecting = false;
+  private reconnectAttempts = 0;
+  private readonly maxReconnectAttempts = 6;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private intentionalDestroy = false;
   private cb: NetCallbacks;
 
   constructor(callbacks: NetCallbacks) {
     this.cb = callbacks;
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', this.handleNetworkResume);
+      document.addEventListener('visibilitychange', this.handleVisibilityResume);
+    }
+  }
+
+  private handleNetworkResume = () => {
+    if (this.intentionalDestroy || this.role === 'solo' || !this.roomCode) return;
+    if (!this.connected) {
+      this.scheduleAutoReconnect(true);
+    }
+  };
+
+  private handleVisibilityResume = () => {
+    if (document.visibilityState !== 'visible') return;
+    if (this.intentionalDestroy || this.role === 'solo' || !this.roomCode) return;
+    if (this.peer && this.peer.disconnected && !this.peer.destroyed) {
+      try {
+        this.peer.reconnect();
+      } catch {
+        // fallback handled below
+      }
+    }
+    if (this.role === 'guest' && !this.connected) {
+      this.scheduleAutoReconnect(true);
+    }
+  };
+
+  private clearReconnectTimer() {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleAutoReconnect(immediate = false) {
+    if (this.intentionalDestroy || this.role === 'solo' || !this.roomCode) return;
+    if (this.connected) return;
+    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+      this.reconnecting = false;
+      this.cb.onStatus('Gagal menyambung otomatis. Coba gabung ulang dari Pengaturan.');
+      return;
+    }
+    this.clearReconnectTimer();
+    this.reconnecting = true;
+    const nextAttempt = this.reconnectAttempts + 1;
+    const delayMs = immediate ? 600 : Math.min(10000, 1800 * nextAttempt);
+    this.cb.onReconnecting?.(nextAttempt, this.maxReconnectAttempts);
+    this.cb.onStatus(`🔄 Menyambung ulang (${nextAttempt}/${this.maxReconnectAttempts})...`);
+
+    this.reconnectTimer = setTimeout(() => {
+      if (this.intentionalDestroy || this.connected) return;
+      this.reconnectAttempts = nextAttempt;
+      if (this.role === 'host') {
+        if (this.peer && !this.peer.destroyed && this.peer.disconnected) {
+          try {
+            this.peer.reconnect();
+          } catch {
+            // Re-open host room below if needed
+          }
+        }
+        this.reconnecting = false;
+        this.cb.onStatus(`Room ${this.roomCode} aktif — menunggu pasangan menyambung...`);
+      } else if (this.role === 'guest') {
+        const savedCode = this.roomCode;
+        this.attemptGuestReconnect(savedCode);
+      }
+    }, delayMs);
+  }
+
+  private attemptGuestReconnect(code: string) {
+    const hostPeerId = `${PEER_PREFIX}${code}`;
+    try {
+      this.conn?.close();
+    } catch {
+      // ignore
+    }
+    if (this.peer && !this.peer.destroyed) {
+      if (this.peer.disconnected) {
+        try {
+          this.peer.reconnect();
+        } catch {
+          // recreate peer below
+        }
+      }
+      if (!this.peer.disconnected) {
+        const conn = this.peer.connect(hostPeerId, { reliable: true });
+        this.attachConnection(conn);
+        setTimeout(() => {
+          if (!this.connected && !this.intentionalDestroy) {
+            this.scheduleAutoReconnect(false);
+          }
+        }, 4500);
+        return;
+      }
+    }
+    // Fresh peer fallback
+    try {
+      this.peer?.destroy();
+    } catch {
+      // ignore
+    }
+    const peer = new Peer({
+      debug: 0,
+      config: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+        ],
+      },
+    });
+    this.peer = peer;
+    peer.on('open', () => {
+      if (this.intentionalDestroy) return;
+      const conn = peer.connect(hostPeerId, { reliable: true });
+      this.attachConnection(conn);
+    });
+    peer.on('error', () => {
+      if (!this.connected && !this.intentionalDestroy) {
+        this.scheduleAutoReconnect(false);
+      }
+    });
   }
 
   hostRoom(code?: string): Promise<string> {
     this.destroy();
+    this.intentionalDestroy = false;
     this.role = 'host';
     this.roomCode = normalizeRoomCode(code || generateRoomCode());
     const peerId = `${PEER_PREFIX}${this.roomCode}`;
@@ -64,8 +193,20 @@ export class CoopNet {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
+          this.reconnectAttempts = 0;
+          this.reconnecting = false;
           this.cb.onStatus(`Room ${this.roomCode} siap! Menunggu pasangan...`);
           resolve(this.roomCode);
+        }
+      });
+
+      peer.on('disconnected', () => {
+        if (!this.intentionalDestroy && !peer.destroyed) {
+          try {
+            peer.reconnect();
+          } catch {
+            // ignore
+          }
         }
       });
 
@@ -94,6 +235,7 @@ export class CoopNet {
 
   joinRoom(code: string): Promise<void> {
     this.destroy();
+    this.intentionalDestroy = false;
     this.role = 'guest';
     this.roomCode = normalizeRoomCode(code);
     if (!this.roomCode) {
@@ -142,6 +284,8 @@ export class CoopNet {
           settled = true;
           clearTimeout(timer);
           reject(new Error(msg));
+        } else if (!this.connected) {
+          this.scheduleAutoReconnect(false);
         } else {
           this.cb.onError(msg);
         }
@@ -153,6 +297,9 @@ export class CoopNet {
     this.conn = conn;
     conn.on('open', () => {
       this.connected = true;
+      this.reconnecting = false;
+      this.reconnectAttempts = 0;
+      this.clearReconnectTimer();
       this.cb.onStatus(`Terhubung di room ${this.roomCode} 💕`);
       this.cb.onPartnerConnected();
       onOpenOnce?.();
@@ -164,11 +311,18 @@ export class CoopNet {
     });
     conn.on('close', () => {
       this.connected = false;
-      this.cb.onStatus('Pasangan terputus dari room.');
       this.cb.onPartnerDisconnected();
+      if (!this.intentionalDestroy && this.role === 'guest') {
+        this.scheduleAutoReconnect(false);
+      } else {
+        this.cb.onStatus('Pasangan terputus dari room — menunggu sambung ulang...');
+      }
     });
     conn.on('error', () => {
       this.cb.onError('Sambungan dengan pasangan terganggu.');
+      if (!this.intentionalDestroy && this.role === 'guest' && !this.connected) {
+        this.scheduleAutoReconnect(false);
+      }
     });
   }
 
@@ -183,7 +337,11 @@ export class CoopNet {
   }
 
   destroy() {
+    this.intentionalDestroy = true;
     this.connected = false;
+    this.reconnecting = false;
+    this.reconnectAttempts = 0;
+    this.clearReconnectTimer();
     try {
       this.conn?.close();
     } catch {

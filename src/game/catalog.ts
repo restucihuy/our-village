@@ -58,11 +58,14 @@ export const FURNITURE_SHOP_ITEMS: ItemDef[] = ITEMS.filter(
 
 export function getSeasonalShopItems(
   season: SeasonId,
-  opts?: { fruitTreesUnlocked?: boolean; farmingLevel?: number }
+  opts?: { fruitTreesUnlocked?: boolean; farmingLevel?: number; boatRepaired?: boolean }
 ): ItemDef[] {
   const canBuyTrees = Boolean(opts?.fruitTreesUnlocked || (opts?.farmingLevel || 1) >= 4);
+  const hasIsland = Boolean(opts?.boatRepaired);
   return SHOP_ITEMS.filter((i) => {
-    if (i.category === 'sapling' && !canBuyTrees) return false;
+    if (i.id === 'sapling_mango' && !hasIsland && !canBuyTrees) return false;
+    if (i.category === 'sapling' && !canBuyTrees && !(i.id === 'sapling_mango' && hasIsland)) return false;
+    if (hasIsland && (i.id === 'seed_nanas' || i.id === 'seed_kopi')) return true;
     return !i.seasons || i.seasons.includes(season);
   });
 }
@@ -231,9 +234,10 @@ export const FRUIT_TREES: Record<FruitTreeKind, { name: string; fruitId: string;
   apple: { name: 'Pohon Apel', fruitId: 'fruit_apple', saplingId: 'sapling_apple', color: '#e11d48' },
   orange: { name: 'Pohon Jeruk', fruitId: 'fruit_orange', saplingId: 'sapling_orange', color: '#f97316' },
   peach: { name: 'Pohon Persik', fruitId: 'fruit_peach', saplingId: 'sapling_peach', color: '#f472b6' },
+  mango: { name: 'Pohon Mangga', fruitId: 'fruit_mango', saplingId: 'sapling_mango', color: '#facc15' },
 };
 
-// ---------- v5 Mine Monsters ----------
+// ---------- v5 & v6 Mine Monsters & Co-op Bosses ----------
 export interface MonsterDef {
   kind: MonsterKind;
   name: string;
@@ -245,6 +249,8 @@ export interface MonsterDef {
   xp: number;
   minFloor: number;
   maxFloor: number;
+  isBoss?: boolean;
+  scale?: number;
 }
 
 export const MONSTER_DEFS: Record<MonsterKind, MonsterDef> = {
@@ -307,6 +313,34 @@ export const MONSTER_DEFS: Record<MonsterKind, MonsterDef> = {
     xp: 48,
     minFloor: 8,
     maxFloor: 10,
+  },
+  slime_king: {
+    kind: 'slime_king',
+    name: '👑 Raja Slime Kristal',
+    sprite: 'SlimeKing',
+    hp: 210,
+    damage: 18,
+    speed: 25,
+    dropId: 'gem_emerald',
+    xp: 95,
+    minFloor: 5,
+    maxFloor: 5,
+    isBoss: true,
+    scale: 1.9,
+  },
+  flam_boss: {
+    kind: 'flam_boss',
+    name: '🔥 Penjaga Api Purba',
+    sprite: 'FlamBoss',
+    hp: 360,
+    damage: 26,
+    speed: 30,
+    dropId: 'ore_iridium',
+    xp: 160,
+    minFloor: 10,
+    maxFloor: 10,
+    isBoss: true,
+    scale: 2.15,
   },
 };
 
@@ -532,3 +566,204 @@ export function isAvatarUnlocked(avatar: AvatarDef, world?: WorldState | null): 
   }
   return false;
 }
+
+// ---------- v6 Museum & Collection ----------
+export interface MuseumItemDef {
+  itemId: string;
+  category: 'artifact' | 'gem' | 'fish';
+  hint: string;
+}
+
+export const MUSEUM_ITEMS: MuseumItemDef[] = [
+  { itemId: 'artifact_fossil', category: 'artifact', hint: 'Cangkul titik tanah berkilau di Kebun/Pantai' },
+  { itemId: 'artifact_scroll', category: 'artifact', hint: 'Gali titik berkilau di Desa/Hutan Rahasia' },
+  { itemId: 'artifact_flute', category: 'artifact', hint: 'Gali titik berkilau di Hutan/Pulau Kenangan' },
+  { itemId: 'artifact_hourglass', category: 'artifact', hint: 'Gali titik berkilau atau drop dari Gua Lt.5+' },
+  { itemId: 'artifact_relic', category: 'artifact', hint: 'Gali titik berkilau langka di Pulau Kenangan' },
+  { itemId: 'starfish', category: 'artifact', hint: 'Temukan di pasir pantai Pulau Kenangan' },
+  { itemId: 'gem_topaz', category: 'gem', hint: 'Tambang di Gua Tambang Lt.2+' },
+  { itemId: 'gem_amethyst', category: 'gem', hint: 'Tambang di Gua Tambang Lt.3+' },
+  { itemId: 'gem_ruby', category: 'gem', hint: 'Tambang di Gua Tambang Lt.4+' },
+  { itemId: 'gem_emerald', category: 'gem', hint: 'Tambang di Gua Tambang Lt.5+ / Raja Slime' },
+  { itemId: 'ore_iridium', category: 'gem', hint: 'Tambang di Gua Tambang Lt.8–10 / Boss Api' },
+  { itemId: 'shell_pearl', category: 'gem', hint: 'Pungut di Pantai Selatan' },
+  { itemId: 'fish_koi', category: 'fish', hint: 'Pancing di Kolam Kebun' },
+  { itemId: 'fish_hujan', category: 'fish', hint: 'Pancing saat hari Hujan' },
+  { itemId: 'fish_tuna', category: 'fish', hint: 'Pancing di Dermaga Pantai Selatan' },
+  { itemId: 'fish_bintang', category: 'fish', hint: 'Pancing ikan langka di Pantai / Pulau' },
+];
+
+export interface MuseumMilestoneDef {
+  count: number;
+  title: string;
+  rewardText: string;
+  rewardItemId?: string;
+  rewardGold: number;
+}
+
+export const MUSEUM_MILESTONES: MuseumMilestoneDef[] = [
+  {
+    count: 4,
+    title: 'Kolektor Pemula (4 Item)',
+    rewardText: '🧲 Cincin Magnet (tarik forage/drop otomatis!) + 350g',
+    rewardItemId: 'ring_magnet',
+    rewardGold: 350,
+  },
+  {
+    count: 8,
+    title: 'Kurator Desa (8 Item)',
+    rewardText: '🎒 Ransel Ekstra (+9 Slot Tas → 36 Slot permanen!) + 600g',
+    rewardGold: 600,
+  },
+  {
+    count: 12,
+    title: 'Ahli Sejarah (12 Item)',
+    rewardText: '🎣 Pancing Iridium (Zona pancing +20% & peluang 🌟 Emas naik!) + 900g',
+    rewardGold: 900,
+  },
+  {
+    count: 16,
+    title: 'Museum Sempurna (16/16)',
+    rewardText: '🏆 Patung Emas Pasangan + 2.000g + Kenangan Abadi!',
+    rewardItemId: 'furn_couple_statue',
+    rewardGold: 2000,
+  },
+];
+
+// ---------- v6 Adventurer Guild Goals ----------
+export interface GuildGoalDef {
+  id: string;
+  title: string;
+  monsterKinds: MonsterKind[];
+  target: number;
+  rewardItemId: string;
+  rewardQty: number;
+  rewardGold: number;
+  description: string;
+}
+
+export const GUILD_GOALS: GuildGoalDef[] = [
+  {
+    id: 'guild_slime',
+    title: 'Pemburu Slime (8 Slime)',
+    monsterKinds: ['slime', 'slime_ice', 'slime_king'],
+    target: 8,
+    rewardItemId: 'ring_glow',
+    rewardQty: 1,
+    rewardGold: 300,
+    description: 'Kalahkan 8 Slime di Gua Tambang → Hadiah 🕯️ Cincin Cahaya + 300g!',
+  },
+  {
+    id: 'guild_bat',
+    title: 'Penjaga Malam (6 Kelelawar)',
+    monsterKinds: ['bat'],
+    target: 6,
+    rewardItemId: 'ring_vampire',
+    rewardQty: 1,
+    rewardGold: 450,
+    description: 'Kalahkan 6 Kelelawar Gua → Hadiah 🩸 Cincin Vampir (+6 HP/kill) + 450g!',
+  },
+  {
+    id: 'guild_deep',
+    title: 'Penakluk Kedalaman (6 Tengkorak/Api)',
+    monsterKinds: ['skull', 'flam', 'flam_boss'],
+    target: 6,
+    rewardItemId: 'ring_luck',
+    rewardQty: 1,
+    rewardGold: 750,
+    description: 'Kalahkan 6 monster Lt.7–10 → Hadiah 🍀 Cincin Keberuntungan + 750g!',
+  },
+  {
+    id: 'guild_boss',
+    title: 'Juara Co-op Boss Gua',
+    monsterKinds: ['slime_king', 'flam_boss'],
+    target: 1,
+    rewardItemId: 'trophy_boss',
+    rewardQty: 1,
+    rewardGold: 1200,
+    description: 'Kalahkan Boss Raja Slime (Lt.5) atau Penjaga Api (Lt.10) → Hadiah 👑 Mahkota Raja Gua + 1.200g!',
+  },
+];
+
+// ---------- v6 House Wallpapers & Floors ----------
+export const HOUSE_WALL_STYLES: { id: 'warm' | 'sakura' | 'stone' | 'night'; name: string; color: string; tint: number; price: number }[] = [
+  { id: 'warm', name: 'Kayu Hangat (Bawaan)', color: '#c98a52', tint: 0xffffff, price: 0 },
+  { id: 'sakura', name: 'Sakura Pastel', color: '#f9a8d4', tint: 0xffd1e8, price: 250 },
+  { id: 'stone', name: 'Batu Villa Klasik', color: '#94a3b8', tint: 0xcbd5e1, price: 300 },
+  { id: 'night', name: 'Langit Berbintang', color: '#4f46e5', tint: 0x9fa8ff, price: 350 },
+];
+
+export const HOUSE_FLOOR_STYLES: { id: 'wood' | 'tatami' | 'marble' | 'pastel'; name: string; color: string; tint: number; price: number }[] = [
+  { id: 'wood', name: 'Papan Ek Hangat (Bawaan)', color: '#d4a373', tint: 0xffffff, price: 0 },
+  { id: 'tatami', name: 'Tatami Hijau Damai', color: '#a3c987', tint: 0xd9f2c4, price: 250 },
+  { id: 'marble', name: 'Marmer Krem Elegan', color: '#f1f5f9', tint: 0xf1f5f9, price: 320 },
+  { id: 'pastel', name: 'Mawar Lembut', color: '#fbcfe8', tint: 0xffe4ec, price: 280 },
+];
+
+// ---------- v6 4 Distinct Seasonal Festivals (Day 14 each season) ----------
+export interface SeasonalFestivalDef {
+  season: SeasonId;
+  mode: 'egg_hunt' | 'village_soup' | 'grange_display' | 'secret_santa';
+  name: string;
+  icon: string;
+  subtitle: string;
+  description: string;
+  accent: string;
+}
+
+export const SEASON_FESTIVALS: Record<SeasonId, SeasonalFestivalDef> = {
+  'Musim Semi': {
+    season: 'Musim Semi',
+    mode: 'egg_hunt',
+    name: 'Festival Berburu Telur Bunga',
+    icon: '🌸🥚',
+    subtitle: 'Hari ke-14 Musim Semi • Alun-Alun Desa',
+    description: 'Kumpulkan sebanyak mungkin Telur Bunga berwarna-warni dalam 20 detik sebelum waktu habis untuk memenangkan Trofi Festival & Emas!',
+    accent: '#f472b6',
+  },
+  'Musim Panas': {
+    season: 'Musim Panas',
+    mode: 'village_soup',
+    name: 'Festival Pesta Sup & Lampion',
+    icon: '☀️🍲',
+    subtitle: 'Hari ke-14 Musim Panas • Panggung Desa',
+    description: 'Masukkan bahan kebun/ikan/masakan terbaikmu (kualitas ⭐/🌟 sangat dihargai!) ke Kuali Sup Desa bersama pasangan untuk dinilai Tuan Arga!',
+    accent: '#f59e0b',
+  },
+  'Musim Gugur': {
+    season: 'Musim Gugur',
+    mode: 'grange_display',
+    name: 'Pameran Hasil Kebun (Grange)',
+    icon: '🍂🏆',
+    subtitle: 'Hari ke-14 Musim Gugur • Alun-Alun Desa',
+    description: 'Pajang hingga 6 barang terbaik dari berbagai kategori (panen, olahan, ikan, permata, masakan) untuk dinilai juri desa hingga 100 poin!',
+    accent: '#ea580c',
+  },
+  'Musim Dingin': {
+    season: 'Musim Dingin',
+    mode: 'secret_santa',
+    name: 'Festival Cahaya Salju & Tukar Kado',
+    icon: '❄️🎁',
+    subtitle: 'Hari ke-14 Musim Dingin • Alun-Alun Desa',
+    description: 'Berikan hadiah manis ke warga rahasia di bawah lampu salju desa dan dapatkan bingkisan langka misterius sebagai balasan!',
+    accent: '#38bdf8',
+  },
+};
+
+export const BOAT_REPAIR_COST = {
+  wood: 30,
+  hardwood: 5,
+  bar_iron: 4,
+  goldShortcut: 2000,
+};
+
+export const LOADING_TIPS: string[] = [
+  '💡 Tahan tombol Pakai / Space saat memegang Cangkul atau Penyiram Lv.1+ untuk menggarap 3 hingga 9 petak sekaligus!',
+  '🐝 Letakkan Sarang Lebah di dekat Bunga Tulip atau Matahari untuk memanen Madu Bunga bernilai tinggi!',
+  '🏛️ Cangkul titik tanah berkilau di kebun, pantai, atau hutan untuk menggali Fosil & Relik Museum Desa!',
+  '☕ Minum Kopi Hangat untuk mendapatkan kecepatan lari +28% saat menjelajah desa atau tambang!',
+  '💕 Dekati pasangan lalu tekan tombol Peluk, Tos, Gandeng Tangan, atau 📸 Foto Polaroid untuk Album Kenangan!',
+  '🏝️ Perbaiki Perahu di dermaga timur Pantai Selatan untuk berlayar ke Pulau Kenangan & Mercusuar Sunset!',
+  '👑 Hati-hati! Raja Slime menjaga Gua Lt.5 dan Penjaga Api Purba menunggu kalian berdua di Gua Lt.10!',
+  '🎛️ Main di HP? Buka ⚙️ Pengaturan → Atur Tombol Layar untuk menggeser & mengatur ukuran joystick/tombol sesukamu!',
+];

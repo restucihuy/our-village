@@ -319,7 +319,7 @@ class AudioManager {
       track = 'village';
     } else if (mapId === 'forest') {
       track = 'peaceful';
-    } else if (mapId === 'beach') {
+    } else if (mapId === 'beach' || mapId === 'island') {
       track = minutes >= 960 ? 'peaceful' : 'sunny';
     } else if (minutes >= 960 || season === 'Musim Gugur') {
       track = 'peaceful';

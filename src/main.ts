@@ -31,10 +31,12 @@ const controller = new GameController({
   },
   onEffect: (effect) => sceneInstance?.spawnEffect(effect),
   onSwing: (playerId, itemId, dir, tx, ty) => sceneInstance?.playToolSwing(playerId, itemId, dir, tx, ty),
+  onTransition: (label) => uiInstance?.playTransitionCurtain(label),
 });
 
 sceneInstance = new VillageScene();
 sceneInstance.setController(controller);
+sceneInstance.setLoadProgressCallback((pct, ready) => uiInstance?.updateLoadProgress(pct, ready));
 
 new Phaser.Game({
   type: Phaser.AUTO,
@@ -45,6 +47,9 @@ new Phaser.Game({
   pixelArt: true,
   roundPixels: true,
   antialias: false,
+  render: {
+    preserveDrawingBuffer: true,
+  },
   scale: {
     mode: Phaser.Scale.RESIZE,
     autoCenter: Phaser.Scale.CENTER_BOTH,

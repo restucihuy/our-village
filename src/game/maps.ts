@@ -54,7 +54,12 @@ export interface InteractablePoint {
     | 'forest_gate'
     | 'greenhouse_locked'
     | 'onsen'
-    | 'picnic';
+    | 'picnic'
+    | 'museum'
+    | 'guild'
+    | 'island_boat'
+    | 'lighthouse'
+    | 'house_decor';
   title?: string;
   text?: string;
 }
@@ -420,9 +425,9 @@ function buildFarmMap(forestUnlocked = false, greenhouseUnlocked = false): MapDe
   };
 }
 
-function buildHouseMap(level: 1 | 2 = 1): MapDefinition {
-  const W = level === 2 ? 16 : 12;
-  const H = level === 2 ? 12 : 10;
+function buildHouseMap(level: 1 | 2 | 3 = 1): MapDefinition {
+  const W = level === 3 ? 20 : level === 2 ? 16 : 12;
+  const H = level === 3 ? 15 : level === 2 ? 12 : 10;
   const stamps: TileStamp[] = [];
   const solid = makeGrid(W, H, false);
   const water = makeGrid(W, H, false);
@@ -434,13 +439,21 @@ function buildHouseMap(level: 1 | 2 = 1): MapDefinition {
     }
   }
   // Cozy center rug
-  const rugX1 = level === 2 ? 5 : 4;
-  const rugX2 = level === 2 ? 10 : 7;
-  const rugY1 = level === 2 ? 5 : 4;
-  const rugY2 = level === 2 ? 8 : 6;
+  const rugX1 = level === 3 ? 6 : level === 2 ? 5 : 4;
+  const rugX2 = level === 3 ? 13 : level === 2 ? 10 : 7;
+  const rugY1 = level === 3 ? 6 : level === 2 ? 5 : 4;
+  const rugY2 = level === 3 ? 10 : level === 2 ? 8 : 6;
   for (let y = rugY1; y <= rugY2; y++) {
     for (let x = rugX1; x <= rugX2; x++) {
       stamps.push({ sheet: 'interior_floor', tx: x, ty: y, frame: 12, layer: 'ground' });
+    }
+  }
+  // Lv.3 Mansion north-east trophy sunroom alcove rug
+  if (level === 3) {
+    for (let y = 2; y <= 4; y++) {
+      for (let x = 11; x <= 14; x++) {
+        stamps.push({ sheet: 'interior_floor', tx: x, ty: y, frame: 12, layer: 'ground' });
+      }
     }
   }
 
@@ -459,13 +472,13 @@ function buildHouseMap(level: 1 | 2 = 1): MapDefinition {
   }
 
   // Exit doormat
-  const doorX = level === 2 ? 7 : 6;
+  const doorX = level === 3 ? 9 : level === 2 ? 7 : 6;
   solid[H - 1][doorX] = false;
   stamps.push({ sheet: 'interior_floor', tx: doorX, ty: H - 1, frame: 137, layer: 'ground' });
   stamps.push({ sheet: 'element', tx: doorX, ty: H - 2, frame: 150, layer: 'decor' });
 
   // Double couple bed
-  const bedX = level === 2 ? 12 : 8;
+  const bedX = level === 3 ? 16 : level === 2 ? 12 : 8;
   stampRect(
     stamps,
     solid,
@@ -481,11 +494,15 @@ function buildHouseMap(level: 1 | 2 = 1): MapDefinition {
     0
   );
 
-  // Bookshelf & dresser
+  // Bookshelf & dresser (Dresser at x=5..6 acts as Interior Decor & Wallpaper Catalog!)
   stampRect(stamps, solid, 'element', 2, 1, [[120, 121], [136, 137]], 'decor', 0);
   stampRect(stamps, solid, 'element', 5, 1, [[118, 119], [134, 135]], 'decor', 0);
-  if (level === 2) {
+  if (level >= 2) {
     stampRect(stamps, solid, 'element', 8, 1, [[122, 123], [138, 139]], 'decor', 0);
+  }
+  if (level === 3) {
+    stampRect(stamps, solid, 'element', 12, 1, [[120, 121], [136, 137]], 'decor', 0);
+    stampRect(stamps, solid, 'element', W - 2, H - 4, [[112], [128]], 'decor', 1);
   }
 
   // Cozy Kitchen Stove & Cooking Pot at (1, 3..4)
@@ -506,6 +523,8 @@ function buildHouseMap(level: 1 | 2 = 1): MapDefinition {
   const interactables: InteractablePoint[] = [
     { tx: 1, ty: 3, kind: 'kitchen', title: 'Dapur Kita' },
     { tx: 1, ty: 4, kind: 'kitchen', title: 'Dapur Kita' },
+    { tx: 5, ty: 2, kind: 'house_decor', title: 'Katalog Gaya & Dekorasi Rumah' },
+    { tx: 6, ty: 2, kind: 'house_decor', title: 'Katalog Gaya & Dekorasi Rumah' },
   ];
   for (let by = 2; by <= 4; by++) {
     for (let bx = bedX; bx <= bedX + 1; bx++) {
@@ -515,7 +534,7 @@ function buildHouseMap(level: 1 | 2 = 1): MapDefinition {
 
   return {
     id: 'house',
-    title: level === 2 ? 'Villa Kita (Lv.2)' : 'Rumah Kita',
+    title: level === 3 ? 'Mansion Kita (Lv.3)' : level === 2 ? 'Villa Kita (Lv.2)' : 'Rumah Kita',
     width: W,
     height: H,
     stamps,
@@ -604,7 +623,7 @@ function buildVillageMap(): MapDefinition {
     setDirt(14, y);
   }
   for (let y = 14; y <= 17; y++) setDirt(13, y);
-  for (let x = 13; x <= 19; x++) setDirt(x, 17);
+  for (let x = 13; x <= 22; x++) setDirt(x, 17);
   for (let x = 5; x <= 8; x++) setDirt(x, 14);
   for (let x = 15; x <= 23; x++) setDirt(x, 7);
   for (let x = 20; x <= 23; x++) setDirt(x, 6);
@@ -617,6 +636,8 @@ function buildVillageMap(): MapDefinition {
   stampRect(stamps, solid, 'house', 21, 3, [[0, 1, 2], [33, 34, 35], [66, 67, 68]], 'decor', 0);
   // Bengkel & Balai Kayu Kang Joko (15..17, 14..16)
   stampRect(stamps, solid, 'house', 15, 14, [[26, 27, 28], [59, 60, 61], [92, 93, 94]], 'decor', 0);
+  // Museum & Koleksi Desa (20..22, 14..16)
+  stampRect(stamps, solid, 'house', 20, 14, [[16, 17, 18], [49, 50, 51], [82, 83, 84]], 'decor', 0);
 
   // Public Smelting Furnace right next to Kang Joko's Workshop at (18, 15)
   stamps.push({ sheet: 'element', tx: 18, ty: 15, frame: 12, layer: 'decor', solid: true });
@@ -634,9 +655,11 @@ function buildVillageMap(): MapDefinition {
   // Cozy Festival Stall / Stand in south-west plaza (9..10, 12..13)
   stampRect(stamps, solid, 'desert', 9, 12, [[202, 203], [222, 223]], 'decor', 0);
 
-  // Mine signpost at (12, 2)
+  // Mine signpost at (12, 2) & Adventurer Guild Board at (15, 2)
   stamps.push({ sheet: 'element', tx: 12, ty: 2, frame: 32, layer: 'decor', solid: true });
   solid[2][12] = true;
+  stamps.push({ sheet: 'element', tx: 15, ty: 2, frame: 33, layer: 'decor', solid: true });
+  solid[2][15] = true;
 
   stampRect(stamps, solid, 'nature', 4, 4, tree2x2('sakura'), 'decor', 0);
   stampRect(stamps, solid, 'nature', 21, 9, tree2x2('sakura'), 'decor', 0);
@@ -664,15 +687,19 @@ function buildVillageMap(): MapDefinition {
     { tx: 15, ty: 16, kind: 'blacksmith', title: 'Bengkel Kang Joko' },
     { tx: 16, ty: 16, kind: 'blacksmith', title: 'Bengkel Kang Joko' },
     { tx: 17, ty: 16, kind: 'blacksmith', title: 'Bengkel Kang Joko' },
+    { tx: 20, ty: 16, kind: 'museum', title: 'Museum & Koleksi Desa' },
+    { tx: 21, ty: 16, kind: 'museum', title: 'Museum & Koleksi Desa' },
+    { tx: 22, ty: 16, kind: 'museum', title: 'Museum & Koleksi Desa' },
     { tx: 18, ty: 15, kind: 'furnace_public', title: 'Tungku Peleburan Desa' },
     { tx: 9, ty: 13, kind: 'festival', title: 'Panggung Festival Desa' },
     { tx: 10, ty: 13, kind: 'festival', title: 'Panggung Festival Desa' },
+    { tx: 15, ty: 2, kind: 'guild', title: 'Papan Buruan Guild Petualang' },
     {
       tx: 12,
       ty: 2,
       kind: 'sign',
       title: 'Arah Gua Tambang',
-      text: '⛏️ Ke Utara: Gua Tambang Our Village (10 Lantai!)\nBawa Beliung & Pedang — kalahkan Slime/Monster, temukan Tangga Turun, & buka Peti Harta di Lantai 5 & 10!',
+      text: '⛏️ Ke Utara: Gua Tambang Our Village (10 Lantai + Boss Co-op!)\nBawa Beliung & Pedang — kalahkan Slime/Monster, temukan Tangga Turun, & hadapi Boss di Lantai 5 & 10!',
     },
   ];
 
@@ -857,11 +884,21 @@ function buildBeachMap(): MapDefinition {
       water[y][x] = false;
     }
   }
+  // East Wooden Boat Pier for Pulau Kenangan at x=19..20, y=10..13!
+  for (let y = 10; y <= 13; y++) {
+    for (let x = 19; x <= 20; x++) {
+      stamps.push({ sheet: 'interior_floor', tx: x, ty: y, frame: 137, layer: 'ground' });
+      solid[y][x] = false;
+      water[y][x] = false;
+    }
+  }
   // Pier lantern posts
   stamps.push({ sheet: 'camp', tx: 11, ty: 10, frame: 144, layer: 'decor', solid: true });
   solid[10][11] = true;
   stamps.push({ sheet: 'camp', tx: 15, ty: 10, frame: 144, layer: 'decor', solid: true });
   solid[10][15] = true;
+  stamps.push({ sheet: 'camp', tx: 21, ty: 10, frame: 144, layer: 'decor', solid: true });
+  solid[10][21] = true;
 
   const portals: Portal[] = [
     { tx: 12, ty: 0, toMap: 'farm', toTx: 14, toTy: 21, toDir: 'up' },
@@ -878,6 +915,10 @@ function buildBeachMap(): MapDefinition {
     { tx: 6, ty: 7, kind: 'picnic', title: 'Selimut Piknik Pantai' },
     { tx: 5, ty: 8, kind: 'picnic', title: 'Selimut Piknik Pantai' },
     { tx: 6, ty: 8, kind: 'picnic', title: 'Selimut Piknik Pantai' },
+    { tx: 19, ty: 13, kind: 'island_boat', title: 'Perahu ke Pulau Kenangan' },
+    { tx: 20, ty: 13, kind: 'island_boat', title: 'Perahu ke Pulau Kenangan' },
+    { tx: 19, ty: 14, kind: 'island_boat', title: 'Perahu ke Pulau Kenangan' },
+    { tx: 20, ty: 14, kind: 'island_boat', title: 'Perahu ke Pulau Kenangan' },
   ];
 
   return {
@@ -1148,7 +1189,123 @@ function buildGreenhouseMap(): MapDefinition {
   };
 }
 
+function buildIslandMap(): MapDefinition {
+  const W = 26;
+  const H = 20;
+  const stamps: TileStamp[] = [];
+  const solid = makeGrid(W, H, false);
+  const water = makeGrid(W, H, false);
+  const tillable = makeGrid(W, H, false);
+
+  let seed = 404;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // Surrounding sparkling turquoise ocean, golden tropical sand ring, lush inner tropical meadow
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const isOcean = x <= 1 || x >= W - 2 || y <= 1 || y >= H - 2;
+      const isSand = !isOcean && (x <= 4 || x >= W - 5 || y <= 3 || y >= H - 4);
+      if (isOcean) {
+        const f = y === 1 || y === H - 2 ? 1 : 29;
+        stamps.push({ sheet: 'water', tx: x, ty: y, frame: f, layer: 'ground', solid: true });
+        solid[y][x] = true;
+        water[y][x] = true;
+      } else if (isSand) {
+        const r = rnd();
+        stamps.push({ sheet: 'floor', tx: x, ty: y, frame: r < 0.78 ? 23 : r < 0.9 ? 64 : 65, layer: 'ground' });
+      } else {
+        const r = rnd();
+        stamps.push({ sheet: 'floor', tx: x, ty: y, frame: r < 0.78 ? 264 : r < 0.9 ? 266 : 268, layer: 'ground' });
+      }
+    }
+  }
+
+  // West wooden boat pier connecting back to Pantai Selatan (x=1..4, y=10..11)
+  for (let y = 10; y <= 11; y++) {
+    for (let x = 1; x <= 4; x++) {
+      stamps.push({ sheet: 'interior_floor', tx: x, ty: y, frame: 137, layer: 'ground' });
+      solid[y][x] = false;
+      water[y][x] = false;
+    }
+  }
+
+  // Fertile Tropical Soil Patch (all-season! x=7..14, y=8..13)
+  for (let y = 8; y <= 13; y++) {
+    for (let x = 7; x <= 14; x++) {
+      tillable[y][x] = true;
+      stamps.push({ sheet: 'floor', tx: x, ty: y, frame: 177, layer: 'ground' });
+    }
+  }
+
+  // Natural Freshwater Spring Well for watering crops at (6, 8)
+  stampRect(stamps, solid, 'element', 6, 7, [[23], [39]], 'decor', 0);
+  water[7][6] = true;
+  water[8][6] = true;
+
+  // Lush Tropical Palm Trees
+  const palm2x2 = [[90, 91], [110, 111]];
+  stampRect(stamps, solid, 'desert', 4, 4, palm2x2, 'decor', 0);
+  stampRect(stamps, solid, 'desert', 10, 4, palm2x2, 'decor', 0);
+  stampRect(stamps, solid, 'desert', 15, 4, palm2x2, 'decor', 0);
+  stampRect(stamps, solid, 'desert', 5, 14, palm2x2, 'decor', 0);
+  stampRect(stamps, solid, 'desert', 16, 14, palm2x2, 'decor', 0);
+  stampRect(stamps, solid, 'desert', 20, 12, palm2x2, 'decor', 0);
+
+  // Mercusuar Sunset (Romantic Sunset Lighthouse Tower & Deck) at (19..21, 5..7)
+  stampRect(stamps, solid, 'house', 19, 5, [[0, 1, 2], [33, 34, 35], [66, 67, 68]], 'decor', 0);
+  // Lantern posts lighting the sunset cliff
+  stamps.push({ sheet: 'camp', tx: 18, ty: 8, frame: 144, layer: 'decor', solid: true });
+  solid[8][18] = true;
+  stamps.push({ sheet: 'camp', tx: 22, ty: 8, frame: 144, layer: 'decor', solid: true });
+  solid[8][22] = true;
+
+  // Tropical Beach Blanket & Flowers
+  stamps.push({ sheet: 'camp', tx: 18, ty: 9, frame: 123, layer: 'decor' });
+  stamps.push({ sheet: 'camp', tx: 19, ty: 9, frame: 124, layer: 'decor' });
+  stamps.push({ sheet: 'camp', tx: 18, ty: 10, frame: 146, layer: 'decor' });
+  stamps.push({ sheet: 'camp', tx: 19, ty: 10, frame: 147, layer: 'decor' });
+
+  for (const [fx, fy, fr] of [
+    [8, 6, 267], [13, 6, 270], [16, 10, 264], [11, 15, 267], [18, 13, 270],
+  ] as [number, number, number][]) {
+    stamps.push({ sheet: 'nature', tx: fx, ty: fy, frame: fr, layer: 'decor' });
+  }
+
+  const portals: Portal[] = [];
+  const interactables: InteractablePoint[] = [
+    { tx: 1, ty: 10, kind: 'island_boat', title: 'Berlayar Kembali ke Pantai Selatan' },
+    { tx: 1, ty: 11, kind: 'island_boat', title: 'Berlayar Kembali ke Pantai Selatan' },
+    { tx: 2, ty: 10, kind: 'island_boat', title: 'Berlayar Kembali ke Pantai Selatan' },
+    { tx: 2, ty: 11, kind: 'island_boat', title: 'Berlayar Kembali ke Pantai Selatan' },
+    { tx: 6, ty: 8, kind: 'well', title: 'Mata Air Tropis' },
+    { tx: 19, ty: 7, kind: 'lighthouse', title: 'Mercusuar Sunset Romantis' },
+    { tx: 20, ty: 7, kind: 'lighthouse', title: 'Mercusuar Sunset Romantis' },
+    { tx: 21, ty: 7, kind: 'lighthouse', title: 'Mercusuar Sunset Romantis' },
+    { tx: 18, ty: 9, kind: 'lighthouse', title: 'Dek Sunset Pulau Kenangan' },
+    { tx: 19, ty: 9, kind: 'lighthouse', title: 'Dek Sunset Pulau Kenangan' },
+  ];
+
+  return {
+    id: 'island',
+    title: 'Pulau Kenangan',
+    width: W,
+    height: H,
+    stamps,
+    solid,
+    water,
+    tillable,
+    portals,
+    interactables,
+    npcs: [],
+    spawn: { tx: 4, ty: 10 },
+  };
+}
+
 export const HOUSE_LV2_MAP: MapDefinition = buildHouseMap(2);
+export const HOUSE_LV3_MAP: MapDefinition = buildHouseMap(3);
 const FARM_VARIANTS: Record<string, MapDefinition> = {
   '00': buildFarmMap(false, false),
   '10': buildFarmMap(true, false),
@@ -1164,14 +1321,16 @@ export const MAPS: Record<MapId, MapDefinition> = {
   beach: buildBeachMap(),
   forest: buildForestMap(),
   greenhouse: buildGreenhouseMap(),
+  island: buildIslandMap(),
 };
 
 export function getMapDef(
   mapId: MapId,
   world?: Pick<WorldState, 'houseLevel' | 'forestUnlocked' | 'greenhouseUnlocked'> | null
 ): MapDefinition {
-  if (mapId === 'house' && world?.houseLevel === 2) {
-    return HOUSE_LV2_MAP;
+  if (mapId === 'house') {
+    if (world?.houseLevel === 3) return HOUSE_LV3_MAP;
+    if (world?.houseLevel === 2) return HOUSE_LV2_MAP;
   }
   if (mapId === 'farm' && world) {
     const key = `${world.forestUnlocked ? '1' : '0'}${world.greenhouseUnlocked ? '1' : '0'}`;

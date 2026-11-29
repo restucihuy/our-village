@@ -1,7 +1,17 @@
 import Phaser from 'phaser';
 import { resolveIcon } from '../data/iconData';
 import { audio } from './audio';
-import { AVATARS, CROP_BY_ID, FRUIT_TREES, ITEMS, ITEM_BY_ID, MONSTER_DEFS, VILLAGERS } from './catalog';
+import {
+  AVATARS,
+  CROP_BY_ID,
+  FRUIT_TREES,
+  HOUSE_FLOOR_STYLES,
+  HOUSE_WALL_STYLES,
+  ITEMS,
+  ITEM_BY_ID,
+  MONSTER_DEFS,
+  VILLAGERS,
+} from './catalog';
 import type { GameController } from './GameController';
 import { TILE_SIZE, getMapDef, isInBounds } from './maps';
 import type {
@@ -10,6 +20,8 @@ import type {
   Direction,
   EmoteId,
   FruitTreeKind,
+  HouseFloorStyle,
+  HouseWallStyle,
   MapId,
   MonsterKind,
   PetKind,
@@ -22,6 +34,7 @@ import {
   getFestivalInfo,
   getToolTargetTiles,
   getVillagerScheduleTarget,
+  hasRing,
   isFurnitureWalkable,
   isTileSolid,
 } from './worldLogic';
@@ -42,6 +55,7 @@ interface DynamicPlacedVisual {
   sprite: Phaser.GameObjects.Image;
   glow?: Phaser.GameObjects.Arc;
   glowInner?: Phaser.GameObjects.Arc;
+  badge?: Phaser.GameObjects.Arc;
   kind: string;
 }
 
@@ -60,8 +74,10 @@ interface DynamicMonsterVisual {
   spriteKey: string;
   sprite: Phaser.GameObjects.Sprite;
   shadow: Phaser.GameObjects.Ellipse;
+  aura?: Phaser.GameObjects.Arc;
   hpBg: Phaser.GameObjects.Rectangle;
   hpFill: Phaser.GameObjects.Rectangle;
+  isBoss?: boolean;
   dir: Direction;
   patrolX: number;
   patrolY: number;
@@ -145,7 +161,7 @@ const DIR_VEC: Record<Direction, [number, number]> = {
 const IDLE_FRAME: Record<Direction, number> = { down: 0, up: 1, left: 2, right: 3 };
 const ACTION_FRAME: Record<Direction, number> = { down: 16, up: 17, left: 18, right: 19 };
 const ANIMAL_SHEETS = ['cat', 'cat_black', 'cat_white', 'dog', 'chicken', 'cow', 'pig'] as const;
-const MONSTER_SHEETS = ['Slime', 'Slime2', 'BlueBat', 'Skull', 'Flam'] as const;
+const MONSTER_SHEETS = ['Slime', 'Slime2', 'BlueBat', 'Skull', 'Flam', 'SlimeKing', 'FlamBoss'] as const;
 const NPC_MOOD_EMOJIS = ['🎵', '🌸', '✨', '☕', '☀️', '🍃'];
 
 export class VillageScene extends Phaser.Scene {
@@ -166,6 +182,8 @@ export class VillageScene extends Phaser.Scene {
   private beachForageVisuals = new Map<string, DynamicSimpleVisual>();
   private forestNodeVisuals = new Map<string, DynamicSimpleVisual>();
   private forestForageVisuals = new Map<string, DynamicSimpleVisual>();
+  private islandForageVisuals = new Map<string, DynamicSimpleVisual>();
+  private artifactVisuals = new Map<string, DynamicSimpleVisual>();
   private furnitureVisuals = new Map<string, DynamicSimpleVisual>();
   private ambientGlows: { outer: Phaser.GameObjects.Arc; inner: Phaser.GameObjects.Arc; phase: number; color: number }[] = [];
   private villagers = new Map<string, VillagerActor>();
@@ -174,9 +192,17 @@ export class VillageScene extends Phaser.Scene {
   private catSprite: Phaser.GameObjects.Sprite | null = null;
   private catShadow: Phaser.GameObjects.Ellipse | null = null;
   private catLabel: Phaser.GameObjects.Text | null = null;
+  private secondPetSprite: Phaser.GameObjects.Sprite | null = null;
+  private secondPetShadow: Phaser.GameObjects.Ellipse | null = null;
+  private secondPetLabel: Phaser.GameObjects.Text | null = null;
+  private secondPetTarget = { x: 9 * TILE_SIZE + 8, y: 10 * TILE_SIZE + 8 };
+  private secondPetNextMove = 0;
   private currentPetKind: PetKind = 'cat';
   private catTarget = { x: 12 * TILE_SIZE + 8, y: 9 * TILE_SIZE + 8 };
   private catNextMove = 0;
+
+  private ringGlowArc: Phaser.GameObjects.Arc | null = null;
+  private handLinkText: Phaser.GameObjects.Text | null = null;
 
   private cursorGfx!: Phaser.GameObjects.Graphics;
   private weatherGfx!: Phaser.GameObjects.Graphics;
@@ -206,11 +232,20 @@ export class VillageScene extends Phaser.Scene {
   private playerInvulnUntil = 0;
   private onsenHealAccum = 0;
   private onsenSteamAccum = 0;
+  private magnetAccum = 0;
+  private chargeHoldStartedAt: number | null = null;
+  private chargeActive = false;
   private builtOnce = false;
-  private builtHouseLevel: 1 | 2 = 1;
+  private builtHouseLevel: 1 | 2 | 3 = 1;
+  private builtHouseWallStyle: HouseWallStyle = 'warm';
+  private builtHouseFloorStyle: HouseFloorStyle = 'wood';
   private builtForestUnlocked = false;
   private builtGreenhouseUnlocked = false;
+  private builtBoatRepaired = false;
+  private builtSecondPetAdopted = false;
+  private builtPetFollowing = false;
   private lastSyncedWorldRef: unknown = null;
+  private loadProgressCb: ((pct: number, ready: boolean) => void) | null = null;
 
   constructor() {
     super('VillageScene');
@@ -220,11 +255,20 @@ export class VillageScene extends Phaser.Scene {
     this.controller = controller;
   }
 
+  public setLoadProgressCallback(cb: (pct: number, ready: boolean) => void) {
+    this.loadProgressCb = cb;
+    if (this.builtOnce) {
+      cb(100, true);
+    }
+  }
+
   public setInputBlocked(blocked: boolean) {
     this.inputBlocked = blocked;
     if (blocked) {
       this.virtualDirs.clear();
       this.virtualVec = { x: 0, y: 0 };
+      this.chargeHoldStartedAt = null;
+      this.chargeActive = false;
     }
   }
 
@@ -240,6 +284,74 @@ export class VillageScene extends Phaser.Scene {
     };
   }
 
+  public setChargeHolding(holding: boolean) {
+    if (this.inputBlocked || !this.controller?.active) {
+      this.chargeHoldStartedAt = null;
+      this.chargeActive = false;
+      return;
+    }
+    if (holding) {
+      if (this.chargeHoldStartedAt === null) {
+        this.chargeHoldStartedAt = this.time.now;
+      }
+    } else {
+      const heldMs = this.chargeHoldStartedAt !== null ? this.time.now - this.chargeHoldStartedAt : 0;
+      const wasCharged = this.chargeActive || heldMs >= 420;
+      this.chargeHoldStartedAt = null;
+      this.chargeActive = false;
+      if (wasCharged && this.canChargeHeldTool()) {
+        this.triggerChargedUse();
+      } else {
+        this.triggerUse();
+      }
+    }
+  }
+
+  private canChargeHeldTool(): boolean {
+    const local = this.controller?.getLocalPlayer();
+    if (!local) return false;
+    if (this.currentMap !== 'farm' && this.currentMap !== 'greenhouse' && this.currentMap !== 'island') return false;
+    const heldId = local.inventory[local.selectedSlot]?.itemId;
+    return heldId === 'hoe' || heldId === 'watering_can';
+  }
+
+  public triggerChargedUse() {
+    if (!this.controller?.active) return;
+    const local = this.controller.getLocalPlayer();
+    const f = this.getFacingTile();
+    if (!f || !local) return;
+    this.playLocalSwing();
+    this.controller.requestChargeUseTile(this.currentMap, f.tx, f.ty, local.dir);
+  }
+
+  public capturePolaroidSnapshot(): string | null {
+    try {
+      const src = this.game?.canvas;
+      if (!src || src.width === 0 || src.height === 0) return null;
+      const out = document.createElement('canvas');
+      out.width = 320;
+      out.height = 200;
+      const ctx = out.getContext('2d');
+      if (!ctx) return null;
+      // Center-crop preserving aspect ratio 16:10
+      const targetAspect = out.width / out.height;
+      const srcAspect = src.width / src.height;
+      let sx = 0, sy = 0, sw = src.width, sh = src.height;
+      if (srcAspect > targetAspect) {
+        sw = src.height * targetAspect;
+        sx = (src.width - sw) / 2;
+      } else {
+        sh = src.width / targetAspect;
+        sy = (src.height - sh) / 2;
+      }
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(src, sx, sy, sw, sh, 0, 0, out.width, out.height);
+      return out.toDataURL('image/jpeg', 0.72);
+    } catch {
+      return null;
+    }
+  }
+
   public getVillagerPositions(): { id: string; name: string; x: number; y: number }[] {
     const out: { id: string; name: string; x: number; y: number }[] = [];
     for (const va of this.villagers.values()) {
@@ -249,6 +361,9 @@ export class VillageScene extends Phaser.Scene {
   }
 
   preload() {
+    this.load.on('progress', (val: number) => {
+      this.loadProgressCb?.(Math.min(99, Math.round(val * 100)), false);
+    });
     const sheets: [string, string][] = [
       ['floor', 'assets/tilesets/floor.png'],
       ['water', 'assets/tilesets/water.png'],
@@ -345,7 +460,17 @@ export class VillageScene extends Phaser.Scene {
       };
 
       this.keys.space.on('down', () => {
-        if (!this.inputBlocked) this.triggerUse();
+        if (this.inputBlocked) return;
+        if (this.canChargeHeldTool()) {
+          this.setChargeHolding(true);
+        } else {
+          this.triggerUse();
+        }
+      });
+      this.keys.space.on('up', () => {
+        if (this.chargeHoldStartedAt !== null) {
+          this.setChargeHolding(false);
+        }
       });
       this.keys.e.on('down', () => {
         if (!this.inputBlocked) this.triggerInteract();
@@ -357,6 +482,20 @@ export class VillageScene extends Phaser.Scene {
         if (!this.inputBlocked && this.controller?.active) this.triggerGift();
       });
     }
+
+    // Ring Glow Aura (tracks local player when Cincin Cahaya is equipped!)
+    this.ringGlowArc = this.add
+      .circle(0, 0, 38, 0xffe07d, 0.22)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(9380)
+      .setVisible(false);
+
+    // Floating heart link when couple holds hands
+    this.handLinkText = this.add
+      .text(0, 0, '💕', { fontSize: '9px', resolution: 3 })
+      .setOrigin(0.5)
+      .setDepth(9390)
+      .setVisible(false);
 
     // Direct canvas click/tap on nearby tile, villager, or farm animal -> face & interact/use!
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
@@ -400,10 +539,30 @@ export class VillageScene extends Phaser.Scene {
       }
     });
 
+    // Generate crisp procedural 16x16 golden sparkle glint texture for Sparkling Artifact Dig Spots!
+    if (!this.textures.exists('artifact_glint')) {
+      const gg = this.make.graphics({ x: 0, y: 0 }, false);
+      gg.fillStyle(0x9a6b3e, 0.72);
+      gg.fillEllipse(8, 12, 10, 4);
+      gg.fillStyle(0xffe066, 0.95);
+      gg.fillRect(7, 3, 2, 10);
+      gg.fillRect(3, 7, 10, 2);
+      gg.fillStyle(0xffffff, 1);
+      gg.fillRect(7, 7, 2, 2);
+      gg.fillStyle(0xffd166, 0.85);
+      gg.fillRect(5, 5, 1, 1);
+      gg.fillRect(10, 5, 1, 1);
+      gg.fillRect(5, 10, 1, 1);
+      gg.fillRect(10, 10, 1, 1);
+      gg.generateTexture('artifact_glint', 16, 16);
+      gg.destroy();
+    }
+
     this.scale.on('resize', () => this.updateCameraZoom());
     this.buildMap('farm');
     this.builtOnce = true;
     this.updateCameraZoom();
+    this.loadProgressCb?.(100, true);
   }
 
   private createCharacterAnimations() {
@@ -657,9 +816,15 @@ export class VillageScene extends Phaser.Scene {
   public buildMap(mapId: MapId) {
     this.currentMap = mapId;
     const world = this.controller?.world;
-    this.builtHouseLevel = world?.houseLevel === 2 ? 2 : 1;
+    const localPlayer = this.controller?.getLocalPlayer();
+    this.builtHouseLevel = world?.houseLevel === 3 ? 3 : world?.houseLevel === 2 ? 2 : 1;
+    this.builtHouseWallStyle = world?.houseWallStyle || 'warm';
+    this.builtHouseFloorStyle = world?.houseFloorStyle || 'wood';
     this.builtForestUnlocked = Boolean(world?.forestUnlocked);
     this.builtGreenhouseUnlocked = Boolean(world?.greenhouseUnlocked);
+    this.builtBoatRepaired = Boolean(world?.boatRepaired);
+    this.builtSecondPetAdopted = Boolean(world?.couple?.secondPetAdopted);
+    this.builtPetFollowing = Boolean(localPlayer?.petFollowing);
     const def = getMapDef(mapId, world);
 
     // Clear previous map visuals and lingering emotes/chat
@@ -692,17 +857,58 @@ export class VillageScene extends Phaser.Scene {
       this.catLabel.destroy();
       this.catLabel = null;
     }
+    if (this.secondPetSprite) {
+      this.secondPetSprite.destroy();
+      this.secondPetSprite = null;
+    }
+    if (this.secondPetShadow) {
+      this.secondPetShadow.destroy();
+      this.secondPetShadow = null;
+    }
+    if (this.secondPetLabel) {
+      this.secondPetLabel.destroy();
+      this.secondPetLabel = null;
+    }
     for (const ff of this.fireflies) ff.gfx.destroy();
     this.fireflies = [];
 
-    // Draw map stamps
+    const wallTint = HOUSE_WALL_STYLES.find((w) => w.id === this.builtHouseWallStyle)?.tint ?? 0xffffff;
+    const floorTint = HOUSE_FLOOR_STYLES.find((f) => f.id === this.builtHouseFloorStyle)?.tint ?? 0xffffff;
+
+    // Draw map stamps (with House Wallpaper & Floor Style tints!)
     for (const st of def.stamps) {
       const img = this.add.image(st.tx * TILE_SIZE, st.ty * TILE_SIZE, st.sheet, st.frame).setOrigin(0, 0);
+      if (mapId === 'house') {
+        if (st.sheet === 'interior_wall' && wallTint !== 0xffffff) img.setTint(wallTint);
+        else if (st.sheet === 'interior_floor' && st.frame !== 12 && floorTint !== 0xffffff) img.setTint(floorTint);
+      }
       if (st.layer === 'ground') img.setDepth(0);
       else if (st.layer === 'decor') img.setDepth(st.solid ? st.ty * TILE_SIZE + 6 : 2);
       else img.setDepth(8000);
       this.mapContainer.add(img);
     }
+
+    const spawnMainPet = (px: number, py: number) => {
+      const petKind: PetKind = world?.couple?.petKind || 'cat';
+      const petName = world?.couple?.petName || 'Miko';
+      this.currentPetKind = petKind;
+      this.catShadow = this.add.ellipse(px, py + 5, 10, 4, 0x000000, 0.22).setDepth(5);
+      this.catSprite = this.add.sprite(px, py, petKind, 0).setDepth(py + 3);
+      this.catSprite.play(`${petKind}_idle`);
+      this.catLabel = this.add
+        .text(px, py - 10, petName, {
+          fontSize: '6px',
+          fontFamily: 'monospace',
+          color: '#ffe3f0',
+          stroke: '#331624',
+          strokeThickness: 2,
+          resolution: 3,
+        })
+        .setOrigin(0.5, 1)
+        .setDepth(8600);
+    };
+
+    const local = this.controller?.getLocalPlayer();
 
     // Add landmark badges, pet, villagers & atmospheric glows
     if (mapId === 'farm') {
@@ -724,23 +930,27 @@ export class VillageScene extends Phaser.Scene {
       this.addMapLabel(32 * TILE_SIZE, 10 * TILE_SIZE - 2, 'Desa →', '#1f4430');
       this.addMapLabel(15 * TILE_SIZE + 8, 22 * TILE_SIZE + 6, '↓ Pantai', '#1c4c64');
 
-      const petKind: PetKind = world?.couple?.petKind || 'cat';
-      const petName = world?.couple?.petName || 'Miko';
-      this.currentPetKind = petKind;
-      this.catShadow = this.add.ellipse(12 * TILE_SIZE + 8, 9 * TILE_SIZE + 13, 10, 4, 0x000000, 0.22).setDepth(5);
-      this.catSprite = this.add.sprite(12 * TILE_SIZE + 8, 9 * TILE_SIZE + 8, petKind, 0).setDepth(9 * TILE_SIZE + 8);
-      this.catSprite.play(`${petKind}_idle`);
-      this.catLabel = this.add
-        .text(12 * TILE_SIZE + 8, 9 * TILE_SIZE - 2, petName, {
-          fontSize: '6px',
-          fontFamily: 'monospace',
-          color: '#ffe3f0',
-          stroke: '#331624',
-          strokeThickness: 2,
-          resolution: 3,
-        })
-        .setOrigin(0.5, 1)
-        .setDepth(8600);
+      spawnMainPet(12 * TILE_SIZE + 8, 9 * TILE_SIZE + 8);
+
+      // Second adopted pet (Bobi the puppy!) on Farm
+      if (world?.couple?.secondPetAdopted) {
+        const bx = 9 * TILE_SIZE + 8;
+        const by = 10 * TILE_SIZE + 8;
+        this.secondPetShadow = this.add.ellipse(bx, by + 5, 10, 4, 0x000000, 0.22).setDepth(5);
+        this.secondPetSprite = this.add.sprite(bx, by, 'dog', 0).setDepth(by + 3);
+        this.secondPetSprite.play('dog_idle');
+        this.secondPetLabel = this.add
+          .text(bx, by - 10, world.couple.secondPetName || 'Bobi', {
+            fontSize: '6px',
+            fontFamily: 'monospace',
+            color: '#fff3b0',
+            stroke: '#3a2210',
+            strokeThickness: 2,
+            resolution: 3,
+          })
+          .setOrigin(0.5, 1)
+          .setDepth(8600);
+      }
 
       for (let i = 0; i < 16; i++) {
         const bx = (3 + Math.random() * (def.width - 6)) * TILE_SIZE;
@@ -753,9 +963,11 @@ export class VillageScene extends Phaser.Scene {
       this.addMapLabel(22 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, '🏛️ Balai Desa', '#2f295e');
       this.addMapLabel(7 * TILE_SIZE + 8, 7 * TILE_SIZE - 4, 'Papan', '#4a2b14');
       this.addMapLabel(16 * TILE_SIZE + 8, 14 * TILE_SIZE - 2, 'Bengkel', '#4e2918');
+      this.addMapLabel(21 * TILE_SIZE + 8, 14 * TILE_SIZE - 2, '🏛️ Museum', '#2d3b66');
       this.addMapLabel(18 * TILE_SIZE + 8, 15 * TILE_SIZE - 4, 'Tungku', '#5c2614');
       this.addMapLabel(10 * TILE_SIZE, 12 * TILE_SIZE - 3, '🎪 Festival', '#5b1f48');
-      this.addMapLabel(14 * TILE_SIZE, 1 * TILE_SIZE + 5, '↑ Tambang', '#2a2238');
+      this.addMapLabel(13 * TILE_SIZE + 8, 1 * TILE_SIZE + 5, '↑ Tambang', '#2a2238');
+      this.addMapLabel(16 * TILE_SIZE + 4, 2 * TILE_SIZE - 3, '🛡️ Guild', '#5a221c');
 
       // Festive glowing lanterns in Alun-Alun Desa on Festival Days (Hari 14 & Hari 28)!
       if (world && getFestivalInfo(world.day).isOfficialDay) {
@@ -766,9 +978,10 @@ export class VillageScene extends Phaser.Scene {
         });
       }
     } else if (mapId === 'house') {
-      const bedLabelX = (this.builtHouseLevel === 2 ? 13 : 9) * TILE_SIZE;
+      const bedLabelX = (this.builtHouseLevel === 3 ? 17 : this.builtHouseLevel === 2 ? 13 : 9) * TILE_SIZE;
       this.addMapLabel(bedLabelX, 2 * TILE_SIZE - 2, 'Kasur Berdua', '#4a1c28');
       this.addMapLabel(1 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, 'Dapur', '#5a2a10');
+      this.addMapLabel(6 * TILE_SIZE, 1 * TILE_SIZE + 8, '🎨 Gaya & Dekorasi', '#3b2c5c');
     } else if (mapId === 'mine') {
       this.addMapLabel(10 * TILE_SIZE + 8, 2 * TILE_SIZE - 3, 'Lift (Lt.1-10)', '#2a1f36');
       this.addMapLabel(10 * TILE_SIZE, 15 * TILE_SIZE - 2, '↓ Desa', '#2a1f36');
@@ -781,6 +994,16 @@ export class VillageScene extends Phaser.Scene {
       this.addMapLabel(6 * TILE_SIZE, 7 * TILE_SIZE - 3, '🧺 Piknik 💕', '#78264c');
       this.addMapLabel(9 * TILE_SIZE, 7 * TILE_SIZE - 3, '🔥 Api Unggun', '#612512');
       this.addMapLabel(13 * TILE_SIZE + 8, 10 * TILE_SIZE - 2, '🎣 Dermaga Laut', '#164561');
+      this.addMapLabel(
+        20 * TILE_SIZE,
+        12 * TILE_SIZE + 2,
+        world?.boatRepaired ? '⛵ Pulau Kenangan' : '🔧 Perahu Rusak',
+        '#174764'
+      );
+      // Cute bobbing wooden sailboat right by the east pier!
+      const boatHull = this.add.rectangle(20 * TILE_SIZE, 14 * TILE_SIZE + 4, 24, 9, 0x8b5a2b).setStrokeStyle(1, 0x3b2210).setDepth(300);
+      const boatSail = this.add.triangle(20 * TILE_SIZE + 1, 13 * TILE_SIZE + 10, 0, 10, 6, 0, 12, 10, world?.boatRepaired ? 0xfff8e7 : 0xbca993).setDepth(301);
+      this.mapContainer.add([boatHull, boatSail]);
       this.addAmbientGlow(9 * TILE_SIZE, 8 * TILE_SIZE, 34, 0xff8c38);
     } else if (mapId === 'forest') {
       this.addMapLabel(13 * TILE_SIZE, 19 * TILE_SIZE + 4, '↓ Kebun Kita', '#1f4430');
@@ -799,6 +1022,28 @@ export class VillageScene extends Phaser.Scene {
       this.addMapLabel(2 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, '💧 Bak Air', '#184b6e');
       this.addMapLabel(7 * TILE_SIZE, 11 * TILE_SIZE + 4, '↓ Kebun Kita', '#1f4430');
       this.addAmbientGlow(7 * TILE_SIZE, 5 * TILE_SIZE + 8, 56, 0xfff3b0);
+    } else if (mapId === 'island') {
+      this.addMapLabel(2 * TILE_SIZE + 8, 9 * TILE_SIZE + 6, '⛵ Pantai Selatan', '#164561');
+      this.addMapLabel(11 * TILE_SIZE, 7 * TILE_SIZE + 10, '🏝️ Kebun Tropis', '#1b5438');
+      this.addMapLabel(6 * TILE_SIZE + 8, 6 * TILE_SIZE + 8, '💧 Mata Air', '#155470');
+      this.addMapLabel(20 * TILE_SIZE + 8, 5 * TILE_SIZE - 4, '🌅 Mercusuar Sunset', '#7a2e14');
+      // Return sailboat moored at west pier
+      const boatHull = this.add.rectangle(1 * TILE_SIZE + 10, 12 * TILE_SIZE + 2, 22, 9, 0x8b5a2b).setStrokeStyle(1, 0x3b2210).setDepth(300);
+      const boatSail = this.add.triangle(1 * TILE_SIZE + 11, 11 * TILE_SIZE + 8, 0, 10, 6, 0, 12, 10, 0xfff8e7).setDepth(301);
+      this.mapContainer.add([boatHull, boatSail]);
+      // Golden Sunset Lighthouse ambient glow & tropical fireflies!
+      this.addAmbientGlow(20 * TILE_SIZE + 8, 7 * TILE_SIZE, 48, 0xffb347);
+      for (let i = 0; i < 16; i++) {
+        const bx = (4 + Math.random() * (def.width - 8)) * TILE_SIZE;
+        const by = (4 + Math.random() * (def.height - 8)) * TILE_SIZE;
+        const r = this.add.rectangle(bx, by, 2, 2, 0xffe484, 0).setDepth(9400);
+        this.fireflies.push({ gfx: r, bx, by, ph: Math.random() * 6.28 });
+      }
+    }
+
+    // Spawn following pet on outdoor maps (village, beach, forest, island) if enabled!
+    if (mapId !== 'farm' && mapId !== 'mine' && mapId !== 'house' && mapId !== 'greenhouse' && local?.petFollowing) {
+      spawnMainPet(local.x - 14, local.y + 8);
     }
 
     // Spawn villagers scheduled on this map (village, beach, or forest!)
@@ -809,8 +1054,8 @@ export class VillageScene extends Phaser.Scene {
         ? '#231814'
         : mapId === 'mine'
           ? '#18141e'
-          : mapId === 'beach'
-            ? '#2c7ea6'
+          : mapId === 'beach' || mapId === 'island'
+            ? '#2489b5'
             : mapId === 'forest'
               ? '#24472c'
               : mapId === 'greenhouse'
@@ -838,6 +1083,7 @@ export class VillageScene extends Phaser.Scene {
       plv.sprite.destroy();
       plv.glow?.destroy();
       plv.glowInner?.destroy();
+      plv.badge?.destroy();
     }
     this.placedVisuals.clear();
     for (const ft of this.fruitTreeVisuals.values()) {
@@ -861,6 +1107,7 @@ export class VillageScene extends Phaser.Scene {
     for (const mon of this.monsterVisuals.values()) {
       mon.sprite.destroy();
       mon.shadow.destroy();
+      mon.aura?.destroy();
       mon.hpBg.destroy();
       mon.hpFill.destroy();
     }
@@ -890,6 +1137,17 @@ export class VillageScene extends Phaser.Scene {
       ff.sprite.destroy();
     }
     this.forestForageVisuals.clear();
+    for (const iv of this.islandForageVisuals.values()) {
+      iv.tween?.stop();
+      iv.sprite.destroy();
+    }
+    this.islandForageVisuals.clear();
+    for (const af of this.artifactVisuals.values()) {
+      af.tween?.stop();
+      af.sprite.destroy();
+      af.glow?.destroy();
+    }
+    this.artifactVisuals.clear();
     for (const fv of this.furnitureVisuals.values()) {
       fv.sprite.destroy();
       fv.glow?.destroy();
@@ -976,30 +1234,47 @@ export class VillageScene extends Phaser.Scene {
       this.buildMap(local.map);
       return;
     }
-    if (this.currentMap === 'house' && world.houseLevel !== this.builtHouseLevel) {
+    if (
+      this.currentMap === 'house' &&
+      (world.houseLevel !== this.builtHouseLevel ||
+        (world.houseWallStyle || 'warm') !== this.builtHouseWallStyle ||
+        (world.houseFloorStyle || 'wood') !== this.builtHouseFloorStyle)
+    ) {
       this.buildMap('house');
       return;
     }
     if (
       this.currentMap === 'farm' &&
       (Boolean(world.forestUnlocked) !== this.builtForestUnlocked ||
-        Boolean(world.greenhouseUnlocked) !== this.builtGreenhouseUnlocked)
+        Boolean(world.greenhouseUnlocked) !== this.builtGreenhouseUnlocked ||
+        Boolean(world.couple?.secondPetAdopted) !== this.builtSecondPetAdopted)
     ) {
       this.buildMap('farm');
       return;
     }
+    if (this.currentMap === 'beach' && Boolean(world.boatRepaired) !== this.builtBoatRepaired) {
+      this.buildMap('beach');
+      return;
+    }
+    if (
+      (this.currentMap === 'village' || this.currentMap === 'beach' || this.currentMap === 'forest' || this.currentMap === 'island') &&
+      Boolean(local?.petFollowing) !== this.builtPetFollowing
+    ) {
+      this.buildMap(this.currentMap);
+      return;
+    }
+
+    if (this.catSprite && world.couple) {
+      if (world.couple.petKind !== this.currentPetKind) {
+        this.currentPetKind = world.couple.petKind;
+        this.catSprite.setTexture(this.currentPetKind, 0);
+        this.catSprite.play(`${this.currentPetKind}_idle`);
+      }
+      this.catLabel?.setText(world.couple.petName || 'Miko');
+    }
 
     // Sync farm plots, fruit trees, obstacles, placed craftables, selectable pet & livestock animals
     if (this.currentMap === 'farm') {
-      if (this.catSprite && world.couple) {
-        if (world.couple.petKind !== this.currentPetKind) {
-          this.currentPetKind = world.couple.petKind;
-          this.catSprite.setTexture(this.currentPetKind, 0);
-          this.catSprite.play(`${this.currentPetKind}_idle`);
-        }
-        this.catLabel?.setText(world.couple.petName || 'Miko');
-      }
-
       this.syncPlotsMap(world.plots || {});
 
       // Obstacles
@@ -1038,7 +1313,7 @@ export class VillageScene extends Phaser.Scene {
         this.obstacleVisuals.set(k, { obj, kind: obs.kind });
       }
 
-      // Fruit Trees (Apple, Orange, Peach)
+      // Fruit Trees (Apple, Orange, Peach, Mango)
       const ftMap = world.fruitTrees || {};
       for (const [k, ftv] of this.fruitTreeVisuals.entries()) {
         const cur = ftMap[k];
@@ -1104,7 +1379,7 @@ export class VillageScene extends Phaser.Scene {
         });
       }
 
-      // Placed Objects (Sprinklers, Shared Chests, Fences, Stone Paths, Lanterns, Furnace & Artisan Machines)
+      // Placed Objects (Sprinklers, Shared Chests, Fences, Stone Paths, Lanterns, Furnace, Artisan Machines, Bee House & Coffee Maker)
       const placedMap = world.placedObjects || {};
       for (const [k, plv] of this.placedVisuals.entries()) {
         const cur = placedMap[k];
@@ -1112,29 +1387,46 @@ export class VillageScene extends Phaser.Scene {
           plv.sprite.destroy();
           plv.glow?.destroy();
           plv.glowInner?.destroy();
+          plv.badge?.destroy();
           this.placedVisuals.delete(k);
         }
       }
       for (const [k, obj] of Object.entries(placedMap)) {
-        if (this.placedVisuals.has(k)) continue;
         const [tx, ty] = k.split(',').map(Number);
         const cx = tx * TILE_SIZE + 8;
         const cy = ty * TILE_SIZE + 8;
-        const texKey = `item_${obj.itemId}`;
-        const isGround = obj.kind === 'path_stone';
-        const sprite = this.add
-          .image(cx, cy, this.textures.exists(texKey) ? texKey : 'item_place_chest')
-          .setDepth(isGround ? 2 : cy + 2);
-        let glow: Phaser.GameObjects.Arc | undefined;
-        let glowInner: Phaser.GameObjects.Arc | undefined;
-        if (obj.kind === 'lantern' || obj.kind === 'furnace') {
-          glow = this.add
-            .circle(cx, cy - 2, obj.kind === 'furnace' ? 22 : 26, obj.kind === 'furnace' ? 0xff7b2e : 0xffc857, 0)
-            .setDepth(9380)
-            .setBlendMode(Phaser.BlendModes.ADD);
-          glowInner = this.add.circle(cx, cy - 2, 12, 0xfff0a8, 0).setDepth(9381).setBlendMode(Phaser.BlendModes.ADD);
+        let plv = this.placedVisuals.get(k);
+        if (!plv) {
+          const texKey = `item_${obj.itemId}`;
+          const isGround = obj.kind === 'path_stone';
+          const sprite = this.add
+            .image(cx, cy, this.textures.exists(texKey) ? texKey : 'item_place_chest')
+            .setDepth(isGround ? 2 : cy + 2);
+          let glow: Phaser.GameObjects.Arc | undefined;
+          let glowInner: Phaser.GameObjects.Arc | undefined;
+          if (obj.kind === 'lantern' || obj.kind === 'furnace') {
+            glow = this.add
+              .circle(cx, cy - 2, obj.kind === 'furnace' ? 22 : 26, obj.kind === 'furnace' ? 0xff7b2e : 0xffc857, 0)
+              .setDepth(9380)
+              .setBlendMode(Phaser.BlendModes.ADD);
+            glowInner = this.add.circle(cx, cy - 2, 12, 0xfff0a8, 0).setDepth(9381).setBlendMode(Phaser.BlendModes.ADD);
+          }
+          plv = { sprite, glow, glowInner, kind: obj.kind };
+          this.placedVisuals.set(k, plv);
         }
-        this.placedVisuals.set(k, { sprite, glow, glowInner, kind: obj.kind });
+        // Golden ready-honey dot on Bee Houses!
+        if (obj.kind === 'bee_house') {
+          const honeyReady = Boolean(world.beeHouses?.[k]?.readyItem);
+          if (honeyReady && !plv.badge) {
+            plv.badge = this.add
+              .circle(cx + 5, cy - 6, 3.1, 0xffd147, 1)
+              .setStrokeStyle(1, 0xfffbeb, 0.95)
+              .setDepth(cy + 14);
+          } else if (!honeyReady && plv.badge) {
+            plv.badge.destroy();
+            plv.badge = undefined;
+          }
+        }
       }
 
       // Roaming Farm Animals (Chicken, Cow, Pig)
@@ -1319,13 +1611,14 @@ export class VillageScene extends Phaser.Scene {
         this.mineChestVisual = null;
       }
 
-      // Sync Mine Monsters
+      // Sync Mine Monsters (including Floor 5 & Floor 10 Co-op Bosses!)
       const monsters = world.mineMonsters || [];
       const activeMonIds = new Set(monsters.map((m) => m.id));
       for (const [id, mv] of this.monsterVisuals.entries()) {
         if (!activeMonIds.has(id)) {
           mv.sprite.destroy();
           mv.shadow.destroy();
+          mv.aura?.destroy();
           mv.hpBg.destroy();
           mv.hpFill.destroy();
           this.monsterVisuals.delete(id);
@@ -1335,20 +1628,44 @@ export class VillageScene extends Phaser.Scene {
         let mv = this.monsterVisuals.get(m.id);
         const mdef = MONSTER_DEFS[m.kind];
         const skey = mdef?.sprite || 'Slime';
+        const isBoss = Boolean(mdef?.isBoss);
+        const monScale = mdef?.scale || 1;
         if (!mv) {
-          const sh = this.add.ellipse(m.x, m.y + 6, 10, 4, 0x000000, 0.28).setDepth(m.y - 1);
-          const sp = this.add.sprite(m.x, m.y, `mon_${skey}`, 0).setDepth(m.y + 3);
+          const sh = this.add
+            .ellipse(m.x, m.y + (isBoss ? 12 : 6), isBoss ? 22 : 10, isBoss ? 8 : 4, 0x000000, isBoss ? 0.36 : 0.28)
+            .setDepth(m.y - 1);
+          let aura: Phaser.GameObjects.Arc | undefined;
+          if (isBoss) {
+            const auraCol = m.kind === 'flam_boss' ? 0xff4d2e : 0x8b5cf6;
+            aura = this.add
+              .circle(m.x, m.y + 2, 18, auraCol, 0.24)
+              .setStrokeStyle(1.4, 0xffd166, 0.78)
+              .setBlendMode(Phaser.BlendModes.ADD)
+              .setDepth(m.y);
+          }
+          const sp = this.add.sprite(m.x, m.y, `mon_${skey}`, 0).setScale(monScale).setDepth(m.y + 3);
           sp.play(`mon_walk_${skey}_down`, true);
-          const hpBg = this.add.rectangle(m.x, m.y - 10, 14, 2.6, 0x1a0e1a, 0.85).setDepth(8750).setVisible(false);
-          const hpFill = this.add.rectangle(m.x - 6, m.y - 10, 12, 1.6, 0xef4444, 1).setOrigin(0, 0.5).setDepth(8751).setVisible(false);
+          const barW = isBoss ? 26 : 14;
+          const barOffY = isBoss ? 18 : 10;
+          const hpBg = this.add
+            .rectangle(m.x, m.y - barOffY, barW, isBoss ? 3.4 : 2.6, 0x1a0e1a, 0.9)
+            .setDepth(8750)
+            .setVisible(isBoss);
+          const hpFill = this.add
+            .rectangle(m.x - (barW - 2) / 2, m.y - barOffY, barW - 2, isBoss ? 2.2 : 1.6, isBoss ? 0xf59e0b : 0xef4444, 1)
+            .setOrigin(0, 0.5)
+            .setDepth(8751)
+            .setVisible(isBoss);
           mv = {
             id: m.id,
             kind: m.kind,
             spriteKey: skey,
             sprite: sp,
             shadow: sh,
+            aura,
             hpBg,
             hpFill,
+            isBoss,
             dir: 'down',
             patrolX: m.x,
             patrolY: m.y,
@@ -1364,7 +1681,7 @@ export class VillageScene extends Phaser.Scene {
         }
         mv.lastHp = m.hp;
         const pct = Math.max(0, Math.min(1, m.hp / Math.max(1, m.maxHp)));
-        const showBar = m.hp < m.maxHp;
+        const showBar = isBoss || m.hp < m.maxHp;
         mv.hpBg.setVisible(showBar);
         mv.hpFill.setVisible(showBar).setScale(pct, 1);
       }
@@ -1442,6 +1759,66 @@ export class VillageScene extends Phaser.Scene {
         });
         this.forestForageVisuals.set(k, { sprite, tween, tag: item.itemId });
       }
+    }
+
+    // Sync Pulau Kenangan (Tropical all-season farm plots + tropical foraging!)
+    if (this.currentMap === 'island') {
+      this.syncPlotsMap(world.islandPlots || {});
+      const ifMap = world.islandForage || {};
+      for (const [k, iv] of this.islandForageVisuals.entries()) {
+        if (!ifMap[k] || ifMap[k].itemId !== iv.tag) {
+          iv.tween?.stop();
+          iv.sprite.destroy();
+          this.islandForageVisuals.delete(k);
+        }
+      }
+      for (const [k, item] of Object.entries(ifMap)) {
+        if (this.islandForageVisuals.has(k)) continue;
+        const [tx, ty] = k.split(',').map(Number);
+        const cx = tx * TILE_SIZE + 8;
+        const cy = ty * TILE_SIZE + 8;
+        const tex = `item_${item.itemId}`;
+        const sprite = this.add.image(cx, cy, this.textures.exists(tex) ? tex : 'item_fruit_coconut').setDepth(cy + 1).setScale(0.94);
+        const tween = this.tweens.add({
+          targets: sprite,
+          y: cy - 1.5,
+          duration: 1120,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.easeInOut',
+        });
+        this.islandForageVisuals.set(k, { sprite, tween, tag: item.itemId });
+      }
+    }
+
+    // Sync Sparkling Artifact Dig Spots on farm / beach / forest / island!
+    const prefix = `${this.currentMap}:`;
+    const artSpots = world.artifactSpots || {};
+    for (const [k, av] of this.artifactVisuals.entries()) {
+      if (!k.startsWith(prefix) || !artSpots[k]) {
+        av.tween?.stop();
+        av.sprite.destroy();
+        av.glow?.destroy();
+        this.artifactVisuals.delete(k);
+      }
+    }
+    for (const [k, artId] of Object.entries(artSpots)) {
+      if (!k.startsWith(prefix) || this.artifactVisuals.has(k)) continue;
+      const [tx, ty] = k.slice(prefix.length).split(',').map(Number);
+      const cx = tx * TILE_SIZE + 8;
+      const cy = ty * TILE_SIZE + 8;
+      const glow = this.add.circle(cx, cy, 8, 0xffe066, 0.25).setDepth(4).setBlendMode(Phaser.BlendModes.ADD);
+      const sprite = this.add.image(cx, cy, 'artifact_glint').setDepth(5).setScale(0.96);
+      const tween = this.tweens.add({
+        targets: [sprite, glow],
+        alpha: { from: 0.55, to: 1 },
+        scale: { from: 0.85, to: 1.15 },
+        duration: 780,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+      this.artifactVisuals.set(k, { sprite, glow, tween, tag: artId });
     }
 
     // Sync House interior Furniture
@@ -2281,16 +2658,23 @@ export class VillageScene extends Phaser.Scene {
         mv.sprite.clearTint();
       }
       mv.sprite.setDepth(mv.sprite.y + 3);
-      mv.shadow.setPosition(mv.sprite.x, mv.sprite.y + 6).setDepth(mv.sprite.y - 1);
-      mv.hpBg.setPosition(mv.sprite.x, mv.sprite.y - 10);
-      mv.hpFill.setPosition(mv.sprite.x - 6, mv.sprite.y - 10);
+      const isBoss = Boolean(mv.isBoss);
+      mv.shadow.setPosition(mv.sprite.x, mv.sprite.y + (isBoss ? 12 : 6)).setDepth(mv.sprite.y - 1);
+      if (mv.aura) {
+        const pulseScale = 0.94 + 0.14 * Math.sin(time / 220);
+        mv.aura.setPosition(mv.sprite.x, mv.sprite.y + 2).setScale(pulseScale).setDepth(mv.sprite.y);
+      }
+      const barOffY = isBoss ? 18 : 10;
+      const barHalf = isBoss ? 12 : 6;
+      mv.hpBg.setPosition(mv.sprite.x, mv.sprite.y - barOffY);
+      mv.hpFill.setPosition(mv.sprite.x - barHalf, mv.sprite.y - barOffY);
 
       // Contact damage on local player with 1.25s i-frames!
       if (!this.inputBlocked && time > this.playerInvulnUntil) {
         const dPlayer = Math.hypot(local.x - mv.sprite.x, local.y - mv.sprite.y);
-        if (dPlayer < 11) {
+        if (dPlayer < (isBoss ? 17 : 11)) {
           this.playerInvulnUntil = time + 1250;
-          this.cameras.main.shake(130, 0.005);
+          this.cameras.main.shake(isBoss ? 180 : 130, isBoss ? 0.007 : 0.005);
           this.controller.requestPlayerHit(m.damage);
         }
       }
@@ -2348,6 +2732,8 @@ export class VillageScene extends Phaser.Scene {
     if (!world || !this.controller.active) {
       this.cursorGfx.clear();
       this.weatherGfx.clear();
+      this.ringGlowArc?.setVisible(false);
+      this.handLinkText?.setVisible(false);
       return;
     }
 
@@ -2355,6 +2741,9 @@ export class VillageScene extends Phaser.Scene {
       this.lastSyncedWorldRef = world;
       this.syncWorldVisuals();
     }
+
+    // Track Hold-to-Charge activation (0.42s hold for +1 AoE tier!)
+    this.chargeActive = this.chargeHoldStartedAt !== null && time - this.chargeHoldStartedAt >= 420;
 
     this.updateLocalPlayerMovement(dt, time);
     this.updateRemoteActors(dt, time);
@@ -2390,6 +2779,28 @@ export class VillageScene extends Phaser.Scene {
       }
     }
 
+    // Combine Speed Buffs: Picnic (+15%), Coffee (+28%), High-Five (+18%)!
+    let speedMult = 1;
+    if (local.picnicBuffDay === world.day) speedMult *= 1.15;
+    if (local.coffeeBuffDay === world.day && world.minutes < (local.coffeeBuffUntil || 0)) speedMult *= 1.28;
+    if (local.highFivedDay === world.day && world.minutes < (local.highFiveBuffUntil || 0)) speedMult *= 1.18;
+
+    // Couple Holding Hands follow-along when idle!
+    const partner = this.controller.getPartner();
+    const holdingHandsPartner =
+      local.holdingHandsWith && partner && partner.id === local.holdingHandsWith && partner.map === this.currentMap
+        ? partner
+        : null;
+    if (vx === 0 && vy === 0 && holdingHandsPartner && !this.inputBlocked && !local.inBed) {
+      const hdx = holdingHandsPartner.x - av.sprite.x;
+      const hdy = holdingHandsPartner.y - av.sprite.y;
+      const hdist = Math.hypot(hdx, hdy);
+      if (hdist > 22 && hdist < 160) {
+        vx = hdx / hdist;
+        vy = hdy / hdist;
+      }
+    }
+
     const moving = Math.hypot(vx, vy) > 0.08;
     let dir: Direction = local.dir;
     if (moving) {
@@ -2398,7 +2809,6 @@ export class VillageScene extends Phaser.Scene {
 
       const len = Math.hypot(vx, vy);
       const scale = Math.min(1, len);
-      const speedMult = local.picnicBuffDay === world.day ? 1.15 : 1;
       const speed = 78 * speedMult * scale;
       const dx = (vx / len) * speed * dt;
       const dy = (vy / len) * speed * dt;
@@ -2416,6 +2826,56 @@ export class VillageScene extends Phaser.Scene {
       }
       if (av.sprite.x !== prevX || av.sprite.y !== prevY) {
         audio.playFootstep();
+      }
+    }
+
+    // Ring Glow Aura (Cincin Cahaya)
+    if (this.ringGlowArc) {
+      if (hasRing(local, 'ring_glow')) {
+        const flicker = 0.88 + 0.12 * Math.sin(time / 180);
+        this.ringGlowArc.setPosition(av.sprite.x, av.sprite.y).setFillStyle(0xffe07d, 0.24 * flicker).setVisible(true);
+      } else {
+        this.ringGlowArc.setVisible(false);
+      }
+    }
+
+    // Floating heart link between holding-hands couple!
+    if (this.handLinkText) {
+      if (holdingHandsPartner) {
+        const pav = this.actors.get(holdingHandsPartner.id);
+        const px = pav ? pav.sprite.x : holdingHandsPartner.x;
+        const py = pav ? pav.sprite.y : holdingHandsPartner.y;
+        const bob = Math.sin(time / 220) * 2;
+        this.handLinkText.setPosition((av.sprite.x + px) / 2, (av.sprite.y + py) / 2 - 10 + bob).setVisible(true);
+      } else {
+        this.handLinkText.setVisible(false);
+      }
+    }
+
+    // Ring Magnet Auto-Pickup on beach, forest & island!
+    if (hasRing(local, 'ring_magnet') && !this.inputBlocked) {
+      this.magnetAccum += dt;
+      if (this.magnetAccum >= 0.35) {
+        this.magnetAccum = 0;
+        const fMap =
+          this.currentMap === 'beach'
+            ? world.beachForage
+            : this.currentMap === 'forest'
+              ? world.forestForage
+              : this.currentMap === 'island'
+                ? world.islandForage
+                : null;
+        if (fMap) {
+          const ptx = av.sprite.x / TILE_SIZE;
+          const pty = av.sprite.y / TILE_SIZE;
+          for (const k of Object.keys(fMap)) {
+            const [fx, fy] = k.split(',').map(Number);
+            if (Math.hypot(fx + 0.5 - ptx, fy + 0.5 - pty) <= 3.2) {
+              this.controller.requestInteract(this.currentMap, fx, fy, false);
+              break;
+            }
+          }
+        }
       }
     }
 
@@ -2441,7 +2901,10 @@ export class VillageScene extends Phaser.Scene {
       this.portalCooldown = 0.45;
       let destTx = portal.toTx;
       let destTy = portal.toTy;
-      if (portal.toMap === 'house' && world.houseLevel === 2) {
+      if (portal.toMap === 'house' && world.houseLevel === 3) {
+        destTx = 9;
+        destTy = 12;
+      } else if (portal.toMap === 'house' && world.houseLevel === 2) {
         destTx = 7;
         destTy = 9;
       }
@@ -2567,25 +3030,69 @@ export class VillageScene extends Phaser.Scene {
   }
 
   private updateCat(dt: number, time: number) {
-    if (this.currentMap !== 'farm' || !this.catSprite || !this.catShadow) return;
-    if (time > this.catNextMove) {
-      this.catNextMove = time + 2600 + Math.random() * 2800;
-      const tx = 10 + Math.floor(Math.random() * 6);
-      const ty = 8 + Math.floor(Math.random() * 4);
-      this.catTarget = { x: tx * TILE_SIZE + 8, y: ty * TILE_SIZE + 8 };
+    const local = this.controller?.getLocalPlayer();
+    const localActor = local ? this.actors.get(local.id) : null;
+
+    if (this.catSprite && this.catShadow) {
+      if (local?.petFollowing && localActor) {
+        // Gently follow right behind the player across outdoor maps!
+        const [fdx, fdy] = DIR_VEC[local.dir];
+        const goalX = localActor.sprite.x - fdx * 16;
+        const goalY = localActor.sprite.y - fdy * 14 + 3;
+        const dx = goalX - this.catSprite.x;
+        const dy = goalY - this.catSprite.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 140) {
+          this.catSprite.setPosition(goalX, goalY);
+        } else if (dist > 6) {
+          const sp = Math.min(82, 42 + dist * 0.9) * dt;
+          this.catSprite.x += (dx / dist) * Math.min(sp, dist);
+          this.catSprite.y += (dy / dist) * Math.min(sp, dist);
+          this.catSprite.setFlipX(dx < 0);
+        }
+      } else if (this.currentMap === 'farm') {
+        if (time > this.catNextMove) {
+          this.catNextMove = time + 2600 + Math.random() * 2800;
+          const tx = 10 + Math.floor(Math.random() * 6);
+          const ty = 8 + Math.floor(Math.random() * 4);
+          this.catTarget = { x: tx * TILE_SIZE + 8, y: ty * TILE_SIZE + 8 };
+        }
+        const dx = this.catTarget.x - this.catSprite.x;
+        const dy = this.catTarget.y - this.catSprite.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 1.5) {
+          const sp = 18 * dt;
+          this.catSprite.x += (dx / dist) * sp;
+          this.catSprite.y += (dy / dist) * sp;
+          this.catSprite.setFlipX(dx < 0);
+        }
+      }
+      this.catSprite.setDepth(this.catSprite.y + 2);
+      this.catShadow.setPosition(this.catSprite.x, this.catSprite.y + 6).setDepth(this.catSprite.y - 1);
+      this.catLabel?.setPosition(this.catSprite.x, this.catSprite.y - 9);
     }
-    const dx = this.catTarget.x - this.catSprite.x;
-    const dy = this.catTarget.y - this.catSprite.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > 1.5) {
-      const sp = 18 * dt;
-      this.catSprite.x += (dx / dist) * sp;
-      this.catSprite.y += (dy / dist) * sp;
-      this.catSprite.setFlipX(dx < 0);
+
+    // Second adopted pet (Bobi the puppy!) wandering around farmyard
+    if (this.currentMap === 'farm' && this.secondPetSprite && this.secondPetShadow) {
+      if (time > this.secondPetNextMove) {
+        this.secondPetNextMove = time + 2400 + Math.random() * 2600;
+        const tx = 7 + Math.floor(Math.random() * 6);
+        const ty = 8 + Math.floor(Math.random() * 5);
+        this.secondPetTarget = { x: tx * TILE_SIZE + 8, y: ty * TILE_SIZE + 8 };
+      }
+      const dx = this.secondPetTarget.x - this.secondPetSprite.x;
+      const dy = this.secondPetTarget.y - this.secondPetSprite.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 1.5) {
+        const sp = 21 * dt;
+        this.secondPetSprite.x += (dx / dist) * sp;
+        this.secondPetSprite.y += (dy / dist) * sp;
+        this.secondPetSprite.setFlipX(dx < 0);
+      }
+      this.secondPetSprite.setDepth(this.secondPetSprite.y + 2);
+      this.secondPetShadow.setPosition(this.secondPetSprite.x, this.secondPetSprite.y + 6).setDepth(this.secondPetSprite.y - 1);
+      this.secondPetLabel?.setPosition(this.secondPetSprite.x, this.secondPetSprite.y - 9);
     }
-    this.catSprite.setDepth(this.catSprite.y + 2);
-    this.catShadow.setPosition(this.catSprite.x, this.catSprite.y + 6).setDepth(this.catSprite.y - 1);
-    this.catLabel?.setPosition(this.catSprite.x, this.catSprite.y - 9);
   }
 
   private updateFarmAnimals(dt: number, time: number) {
@@ -2838,16 +3345,31 @@ export class VillageScene extends Phaser.Scene {
     const heldId = local.inventory[local.selectedSlot]?.itemId;
     let tiles: [number, number][] = [[f.tx, f.ty]];
     let color = 0xfff6d6;
-    if ((this.currentMap === 'farm' || this.currentMap === 'greenhouse') && (heldId === 'hoe' || heldId === 'watering_can')) {
+    const isFarmable = this.currentMap === 'farm' || this.currentMap === 'greenhouse' || this.currentMap === 'island';
+    const charging = this.chargeActive && this.canChargeHeldTool();
+    if (isFarmable && (heldId === 'hoe' || heldId === 'watering_can')) {
       const lv = local.toolLevels?.[heldId] || 0;
-      if (lv > 0) {
-        tiles = getToolTargetTiles(local.dir, f.tx, f.ty, lv).filter(([tx, ty]) => isInBounds(map, tx, ty));
-        color = heldId === 'watering_can' ? 0x8be2ff : 0xffdf7a;
+      const effLv = charging ? Math.min(3, lv + 1) : lv;
+      if (effLv > 0) {
+        tiles = getToolTargetTiles(local.dir, f.tx, f.ty, effLv).filter(([tx, ty]) => isInBounds(map, tx, ty));
+        color = charging
+          ? heldId === 'watering_can'
+            ? 0x38f2ff
+            : 0xffc83d
+          : heldId === 'watering_can'
+            ? 0x8be2ff
+            : 0xffdf7a;
       }
     }
 
-    const pulse = 0.6 + 0.4 * Math.sin(time / 180);
-    this.cursorGfx.lineStyle(1, color, pulse);
+    const pulse = charging ? 0.72 + 0.28 * Math.sin(time / 95) : 0.6 + 0.4 * Math.sin(time / 180);
+    if (charging) {
+      this.cursorGfx.fillStyle(color, 0.22 * pulse);
+      for (const [tx, ty] of tiles) {
+        this.cursorGfx.fillRect(tx * TILE_SIZE + 1, ty * TILE_SIZE + 1, 14, 14);
+      }
+    }
+    this.cursorGfx.lineStyle(charging ? 1.5 : 1, color, pulse);
     const s = 4;
     this.cursorGfx.beginPath();
     for (const [tx, ty] of tiles) {

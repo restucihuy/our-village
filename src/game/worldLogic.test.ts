@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { COMMUNITY_BUNDLES, COOKING_RECIPES, VILLAGER_BY_ID, getSeasonalShopItems } from './catalog';
+import { COMMUNITY_BUNDLES, COOKING_RECIPES, MUSEUM_ITEMS, VILLAGER_BY_ID, getSeasonalShopItems } from './catalog';
 import {
   acceptQuest,
   addItem,
+  addPolaroidPhoto,
   addSkillXp,
+  adoptSecondPet,
   advanceDay,
   attackMineMonsters,
   buyAnimal,
@@ -16,6 +18,9 @@ import {
   changePlayerAvatar,
   chestDeposit,
   chestWithdraw,
+  claimGuildReward,
+  claimMailGift,
+  claimMuseumMilestone,
   completeFestival,
   completeQuest,
   contributeBundle,
@@ -27,37 +32,55 @@ import {
   damagePlayerInMine,
   descendMineFloor,
   deserializeWorld,
+  doLighthouseSunset,
   doRomanticPicnic,
+  donateFestivalSoup,
+  donateToMuseum,
   eatSlot,
   ensurePlayerInWorld,
+  equipRing,
   formatClock,
   getFestivalInfo,
   getItemSellPrice,
   getNpcHearts,
   getSeasonAndYear,
+  getSeasonalFestivalForWorld,
   getShopBuyPrice,
   getSkillLevel,
   getVillagerScheduleTarget,
   giftItemToNpc,
   giftItemToPartner,
+  hasRing,
   healInOnsen,
   interactAt,
   isTileSolid,
   openMineChest,
+  performPartnerAction,
   petAnimal,
+  pickupHouseFurniture,
   processArtisan,
+  quickStackToChest,
+  repairIslandBoat,
+  scoreGrangeDisplay,
+  scoreVillageSoup,
   sellToShop,
   sendLoveLetter,
   serializeWorld,
+  setFestivalGrangeSlot,
+  setHouseStyle,
   shipItem,
+  sortPlayerOrChest,
   talkToNpc,
   tickWorldClock,
+  togglePetFollow,
   toggleSleep,
+  unequipRing,
   unlockForestManual,
   upgradeHouse,
   upgradeTool,
   useActiveItemAt,
   useBombInMine,
+  useChargedToolAt,
 } from './worldLogic';
 
 describe('Our Village worldLogic', () => {
@@ -306,7 +329,7 @@ describe('Our Village worldLogic', () => {
       players: legacyPlayers,
     });
     const migrated = deserializeWorld(v1Raw);
-    expect(migrated?.version).toBe(5);
+    expect(migrated?.version).toBe(6);
     expect(Object.keys(migrated?.friendships || {}).length).toBe(6);
     expect((migrated?.quests || []).length).toBeGreaterThanOrEqual(5);
     expect(countItem(migrated!.players.host, 'fishing_rod')).toBe(1);
@@ -909,6 +932,286 @@ describe('Our Village worldLogic', () => {
     expect(doRomanticPicnic(world, 'host').ok).toBe(true);
     expect(host.picnicBuffDay).toBe(world.day);
     expect(changePlayerAvatar(world, 'host', 'Noble').ok).toBe(true);
+  });
+
+  it('supports v6 Pillar 1: Boat repair, Pulau Kenangan tropical all-season farming, Lighthouse Sunset, Artifact digging & Museum 4 milestones', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    ensurePlayerInWorld(world, 'guest', 'Nadia', 'Princess');
+    world.gold = 3500;
+    const host = world.players.host;
+
+    // Repair boat via gold shortcut & verify beach pier opens island_boat modal
+    expect(interactAt(world, 'host', 'beach', 20, 13).openModal).toBe('island_boat');
+    expect(repairIslandBoat(world, 'host', true).ok).toBe(true);
+    expect(world.boatRepaired).toBe(true);
+
+    // Tropical all-season soil on Pulau Kenangan grows Nanas even in Winter!
+    world.season = 'Musim Dingin';
+    world.day = 90;
+    host.selectedSlot = 0; // hoe
+    expect(useActiveItemAt(world, 'host', 'island', 9, 10).ok).toBe(true);
+    expect(world.islandPlots['9,10']?.tilled).toBe(true);
+
+    addItem(host, 'seed_nanas', 1);
+    host.selectedSlot = host.inventory.findIndex((s) => s?.itemId === 'seed_nanas');
+    expect(useActiveItemAt(world, 'host', 'island', 9, 10).ok).toBe(true);
+    expect(world.islandPlots['9,10']?.cropId).toBe('nanas');
+
+    // Lighthouse Sunset boosts energy & friendship!
+    host.energy = 60;
+    expect(doLighthouseSunset(world, 'host').ok).toBe(true);
+    expect(host.energy).toBeGreaterThan(60);
+
+    // Dig sparkling artifact spot with Hoe!
+    world.artifactSpots['farm:10,15'] = 'artifact_fossil';
+    host.selectedSlot = 0; // hoe
+    const dig = useActiveItemAt(world, 'host', 'farm', 10, 15);
+    expect(dig.ok).toBe(true);
+    expect(countItem(host, 'artifact_fossil')).toBe(1);
+    expect(world.artifactSpots['farm:10,15']).toBeUndefined();
+
+    // Donate all 16 Museum items and claim all 4 milestones (Magnet Ring, 36-Slot Bag, Iridium Rod, Golden Statue)!
+    for (const mi of MUSEUM_ITEMS) {
+      if (countItem(host, mi.itemId) === 0) addItem(host, mi.itemId, 1);
+      expect(donateToMuseum(world, 'host', mi.itemId).ok).toBe(true);
+    }
+    expect(world.museumDonated.length).toBe(16);
+
+    expect(claimMuseumMilestone(world, 'host', 4).ok).toBe(true);
+    expect(countItem(host, 'ring_magnet')).toBe(1);
+
+    expect(claimMuseumMilestone(world, 'host', 8).ok).toBe(true);
+    expect(world.extraBagUnlocked).toBe(true);
+    expect(host.inventory.length).toBe(36);
+    expect(world.players.guest.inventory.length).toBe(36);
+
+    expect(claimMuseumMilestone(world, 'host', 12).ok).toBe(true);
+    expect(world.iridiumRodUnlocked).toBe(true);
+
+    expect(claimMuseumMilestone(world, 'host', 16).ok).toBe(true);
+    expect(countItem(host, 'furn_couple_statue')).toBe(1);
+  });
+
+  it('supports v6 Pillar 2: 4 distinct seasonal festivals (Egg Hunt, Summer Soup, Autumn Grange, Winter Santa) & NPC 3/6 heart events + Mail Gifts', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    const host = world.players.host;
+
+    expect(getSeasonalFestivalForWorld(world).mode).toBe('egg_hunt');
+
+    // Summer Village Soup Co-op scoring
+    world.season = 'Musim Panas';
+    expect(getSeasonalFestivalForWorld(world).mode).toBe('village_soup');
+    addItem(host, 'crop_semangka', 1, 2); // Gold Watermelon!
+    const wmSlot = host.inventory.findIndex((s) => s?.itemId === 'crop_semangka');
+    expect(donateFestivalSoup(world, 'host', wmSlot).ok).toBe(true);
+    expect(scoreVillageSoup(world.festivalSoupDonated)).toBeGreaterThanOrEqual(16);
+
+    // Autumn 6-Slot Grange Display scoring (diversity + quality)
+    world.season = 'Musim Gugur';
+    expect(getSeasonalFestivalForWorld(world).mode).toBe('grange_display');
+    const grangeItems = ['crop_labu', 'fish_tuna', 'art_cheese', 'gem_emerald', 'dish_omelet', 'artifact_relic'];
+    grangeItems.forEach((id, idx) => {
+      addItem(host, id, 1, 2);
+      const sIdx = host.inventory.findIndex((s) => s?.itemId === id);
+      expect(setFestivalGrangeSlot(world, 'host', idx, sIdx).ok).toBe(true);
+    });
+    expect(scoreGrangeDisplay(world.festivalGrangeSlots)).toBeGreaterThanOrEqual(75);
+    // Returning item from slot 0 works cleanly
+    expect(setFestivalGrangeSlot(world, 'host', 0, -1).ok).toBe(true);
+    expect(world.festivalGrangeSlots[0]).toBeNull();
+    expect(countItem(host, 'crop_labu')).toBe(1);
+
+    // Winter Secret Santa
+    world.season = 'Musim Dingin';
+    expect(getSeasonalFestivalForWorld(world).mode).toBe('secret_santa');
+
+    // NPC 3-heart & 6-heart cutscene events trigger + Mail Gift claim!
+    world.friendships.bu_siti.points = 300;
+    const ev3 = talkToNpc(world, 'host', 'bu_siti');
+    expect(ev3.ok).toBe(true);
+    expect(world.npcHeartEventsSeen).toContain('bu_siti:3');
+
+    world.friendships.bu_siti.points = 600;
+    const ev6 = talkToNpc(world, 'host', 'bu_siti');
+    expect(ev6.ok).toBe(true);
+    expect(world.npcHeartEventsSeen).toContain('bu_siti:6');
+
+    world.mailGifts.push({
+      id: 'mail_test_1',
+      fromNpcId: 'bu_siti',
+      fromName: 'Bu Siti',
+      text: 'Kue hangat untuk kalian berdua!',
+      itemId: 'dish_pai_nanas',
+      qty: 1,
+      day: world.day,
+      claimed: false,
+    });
+    const paiBefore = countItem(host, 'dish_pai_nanas');
+    expect(claimMailGift(world, 'host', 'mail_test_1').ok).toBe(true);
+    expect(countItem(host, 'dish_pai_nanas')).toBe(paiBefore + 1);
+    expect(world.mailGifts[0].claimed).toBe(true);
+  });
+
+  it('supports v6 Pillar 3: Hold-to-Charge AoE, Bee House Flower Honey, Coffee +28% Buff, House Lv.3 Mansion & Styles, Smart Sort & Quick Stack', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    world.gold = 5000;
+    const host = world.players.host;
+
+    // Hold-to-Charge Hoe at Lv.0 gets +1 tier (3-tile line)!
+    host.selectedSlot = 0; // hoe Lv.0
+    const charged = useChargedToolAt(world, 'host', 'farm', 5, 16, 'right');
+    expect(charged.ok).toBe(true);
+    expect(world.plots['5,16']?.tilled).toBe(true);
+    expect(world.plots['6,16']?.tilled).toBe(true);
+    expect(world.plots['7,16']?.tilled).toBe(true);
+
+    // Place Bee House near a ripe Tulip -> yields Madu Bunga after 2 sunny days!
+    world.plots['10,14'] = { tilled: true, watered: true, cropId: 'tulip', daysGrown: 3, stage: 3, ripe: true };
+    addItem(host, 'place_bee_house', 1);
+    host.selectedSlot = host.inventory.findIndex((s) => s?.itemId === 'place_bee_house');
+    expect(useActiveItemAt(world, 'host', 'farm', 11, 14).ok).toBe(true);
+    world.tomorrowWeather = 'cerah';
+    advanceDay(world, false, () => 0.9);
+    world.daySummary = null;
+    world.tomorrowWeather = 'cerah';
+    advanceDay(world, false, () => 0.9);
+    world.daySummary = null;
+    expect(world.beeHouses['11,14']?.readyItem).toBe('honey_flower');
+    expect(interactAt(world, 'host', 'farm', 11, 14).ok).toBe(true);
+    expect(countItem(host, 'honey_flower')).toBe(1);
+
+    // Coffee Maker brews Kopi Hangat -> drinking grants Coffee Speed Buff!
+    addItem(host, 'crop_kopi', 2);
+    expect(processArtisan(world, 'host', 'brew_coffee').ok).toBe(true);
+    const cofSlot = host.inventory.findIndex((s) => s?.itemId === 'coffee_cup');
+    expect(cofSlot).toBeGreaterThanOrEqual(0);
+    expect(eatSlot(world, 'host', cofSlot).ok).toBe(true);
+    expect(host.coffeeBuffDay).toBe(world.day);
+    expect(host.coffeeBuffUntil).toBeGreaterThan(world.minutes);
+
+    // House Lv.1 -> Lv.2 -> Lv.3 Mansion (20x15), Wall/Floor Styles & Furniture Pickup!
+    addItem(host, 'wood', 80);
+    addItem(host, 'stone', 20);
+    addItem(host, 'hardwood', 15);
+    addItem(host, 'bar_iron', 6);
+    expect(upgradeHouse(world, 'host').ok).toBe(true);
+    expect(world.houseLevel).toBe(2);
+    expect(upgradeHouse(world, 'host').ok).toBe(true);
+    expect(world.houseLevel).toBe(3);
+
+    expect(setHouseStyle(world, 'host', 'sakura', undefined).ok).toBe(true);
+    expect(setHouseStyle(world, 'host', undefined, 'marble').ok).toBe(true);
+    expect(world.houseWallStyle).toBe('sakura');
+    expect(world.houseFloorStyle).toBe('marble');
+
+    world.houseFurniture['5,5'] = { itemId: 'furn_lamp' };
+    expect(pickupHouseFurniture(world, 'host', '5,5').ok).toBe(true);
+    expect(world.houseFurniture['5,5']).toBeUndefined();
+    expect(countItem(host, 'furn_lamp')).toBe(1);
+
+    // Smart Auto-Sort & Quick Stack to Shared Chest!
+    world.chests['9,10'] = Array.from({ length: 18 }, () => null);
+    world.chests['9,10'][0] = { itemId: 'wood', qty: 5 };
+    expect(quickStackToChest(world, 'host', '9,10').ok).toBe(true);
+    expect(world.chests['9,10'][0]?.qty).toBeGreaterThan(5);
+    expect(sortPlayerOrChest(world, 'host').ok).toBe(true);
+    expect(sortPlayerOrChest(world, 'host', '9,10').ok).toBe(true);
+  });
+
+  it('supports v6 Pillar 4: Mine Floor 5 & Floor 10 Co-op Bosses, 2 Ring Equipment Slots (Vampire Heal) & Adventurer Guild', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    const host = world.players.host;
+    host.map = 'mine';
+
+    // Floor 5 spawns Raja Slime Kristal Boss; Floor 10 spawns Penjaga Api Purba Boss!
+    changeMineFloor(world, 5);
+    const slimeKing = world.mineMonsters.find((m) => m.kind === 'slime_king');
+    expect(slimeKing).toBeTruthy();
+
+    changeMineFloor(world, 10);
+    const flamBoss = world.mineMonsters.find((m) => m.kind === 'flam_boss');
+    expect(flamBoss).toBeTruthy();
+
+    // Equip Vampire Ring in Slot 0 & Glow Ring in Slot 1
+    addItem(host, 'ring_vampire', 1);
+    addItem(host, 'ring_glow', 1);
+    const vampIdx = host.inventory.findIndex((s) => s?.itemId === 'ring_vampire');
+    expect(equipRing(world, 'host', vampIdx, 0).ok).toBe(true);
+    const glowIdx = host.inventory.findIndex((s) => s?.itemId === 'ring_glow');
+    expect(equipRing(world, 'host', glowIdx, 1).ok).toBe(true);
+    expect(hasRing(host, 'ring_vampire')).toBe(true);
+    expect(hasRing(host, 'ring_glow')).toBe(true);
+
+    // Slaying Boss heals via Vampire Ring (+ Combat Lv-Up!) & counts toward Guild Boss Goal!
+    host.hp = 60;
+    flamBoss!.hp = 10;
+    const btx = Math.floor(flamBoss!.x / 16);
+    const bty = Math.floor(flamBoss!.y / 16);
+    const killRes = attackMineMonsters(world, 'host', btx, bty, 'sword_star', () => 0.9);
+    expect(killRes.ok).toBe(true);
+    expect(host.hp).toBeGreaterThanOrEqual(66);
+    expect(world.monsterKills.flam_boss).toBe(1);
+
+    // Claim Guild Boss Goal reward (+1 trophy_boss + 1200g)!
+    const g0 = world.gold;
+    const trophyBefore = countItem(host, 'trophy_boss');
+    expect(claimGuildReward(world, 'host', 'guild_boss').ok).toBe(true);
+    expect(countItem(host, 'trophy_boss')).toBe(trophyBefore + 1);
+    expect(world.gold).toBe(g0 + 1200);
+
+    // Unequip Ring returns it cleanly to bag
+    expect(unequipRing(world, 'host', 0).ok).toBe(true);
+    expect(hasRing(host, 'ring_vampire')).toBe(false);
+    expect(countItem(host, 'ring_vampire')).toBe(1);
+  });
+
+  it('supports v6 Pillar 5: Couple Hug/High-Five/Hold-Hands, Polaroid Album, Pet Follow & Adopting 2nd Pet Bobi', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    ensurePlayerInWorld(world, 'guest', 'Nadia', 'Princess');
+    world.gold = 1000;
+    const host = world.players.host;
+    const guest = world.players.guest;
+    guest.x = host.x + 12;
+    guest.y = host.y;
+
+    // Hug restores +8 energy for both!
+    host.energy = 70;
+    guest.energy = 70;
+    expect(performPartnerAction(world, 'host', 'hug').ok).toBe(true);
+    expect(host.energy).toBe(78);
+    expect(guest.energy).toBe(78);
+
+    // High-Five grants speed buff!
+    expect(performPartnerAction(world, 'host', 'highfive').ok).toBe(true);
+    expect(host.highFivedDay).toBe(world.day);
+    expect(host.highFiveBuffUntil).toBeGreaterThan(world.minutes);
+
+    // Hold Hands toggles cleanly
+    expect(performPartnerAction(world, 'host', 'hold_hands').ok).toBe(true);
+    expect(host.holdingHandsWith).toBe('guest');
+    expect(performPartnerAction(world, 'host', 'hold_hands').ok).toBe(true);
+    expect(host.holdingHandsWith).toBeNull();
+
+    // Polaroid Album stores snapshot
+    expect(
+      addPolaroidPhoto(world, {
+        id: 'pol_1',
+        dataUrl: 'data:image/jpeg;base64,test',
+        caption: 'Sunset di Pulau Kenangan',
+        day: 14,
+        season: 'Musim Semi',
+        map: 'island',
+      }).ok
+    ).toBe(true);
+    expect(world.couple.polaroids?.length).toBe(1);
+
+    // Pet Follow toggle & Adopting 2nd Pet Bobi!
+    expect(togglePetFollow(world, 'host').ok).toBe(true);
+    expect(host.petFollowing).toBe(true);
+    expect(adoptSecondPet(world, 'Bobi').ok).toBe(true);
+    expect(world.couple.secondPetAdopted).toBe(true);
+    expect(world.couple.secondPetName).toBe('Bobi');
+    expect(world.gold).toBe(550);
   });
 });
 
