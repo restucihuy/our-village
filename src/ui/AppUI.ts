@@ -96,6 +96,12 @@ function seasonEmoji(season: SeasonId): string {
   return '🌸';
 }
 
+function weatherEmoji(weather: WorldState['weather']): string {
+  if (weather === 'hujan') return '🌧️';
+  if (weather === 'salju') return '❄️';
+  return '☀️';
+}
+
 export class AppUI {
   private root: HTMLElement;
   private controller: GameController;
@@ -127,6 +133,11 @@ export class AppUI {
   private netStatus = '';
   private partnerConnected = false;
   private roomCode = '';
+
+  private mobileMenuOpen = false;
+  private mobileEmotesOpen = false;
+  private itemTagVisible = false;
+  private itemTagTimer: number | null = null;
 
   private toastEl!: HTMLDivElement;
   private toastTimer: number | null = null;
@@ -168,8 +179,9 @@ export class AppUI {
           <div></div><button class="touch-btn" data-dir="down">▼</button><div></div>
         </div>
         <div class="action-pad">
-          <button class="touch-btn act-circle primary" id="ov-touch-use">Pakai</button>
+          <button class="touch-btn act-mini" id="ov-touch-emote" title="Emote &amp; Hadiah">😊</button>
           <button class="touch-btn act-circle" id="ov-touch-act">Aksi</button>
+          <button class="touch-btn act-circle primary" id="ov-touch-use">Pakai</button>
         </div>
       </div>
       <div id="ov-dialogue"></div>
@@ -198,6 +210,10 @@ export class AppUI {
     const muteBtn = this.hudLayer.querySelector('#ov-btn-mute');
     if (muteBtn) {
       muteBtn.textContent = st.muted ? '🔇' : st.playingBgm ? '🔊 ♪' : '🔊';
+    }
+    const muteBtnM = this.hudLayer.querySelector('#ov-btn-mute-m');
+    if (muteBtnM) {
+      muteBtnM.textContent = st.muted ? '🔇 Suara: Mati' : st.playingBgm ? '🔊 Suara: ♪ Aktif' : '🔊 Suara: Aktif';
     }
     const badge = this.modalLayer.querySelector('#ov-audio-status');
     if (badge) {
@@ -243,6 +259,32 @@ export class AppUI {
       e.preventDefault();
       audio.unlock();
       this.sceneGetter()?.triggerInteract();
+    });
+    const emoteToggleBtn = this.root.querySelector('#ov-touch-emote') as HTMLButtonElement;
+    emoteToggleBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      audio.unlock();
+      this.mobileEmotesOpen = !this.mobileEmotesOpen;
+      if (this.mobileEmotesOpen) this.mobileMenuOpen = false;
+      this.renderHud();
+    });
+
+    document.addEventListener('pointerdown', (e) => {
+      if (!this.mobileMenuOpen && !this.mobileEmotesOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest('.hud-mobile-actions') ||
+        target.closest('.emote-strip') ||
+        target.closest('.hotbar') ||
+        target.closest('#ov-touch-emote')
+      ) {
+        return;
+      }
+      this.mobileMenuOpen = false;
+      this.mobileEmotesOpen = false;
+      this.renderHud();
     });
   }
 
@@ -322,9 +364,40 @@ export class AppUI {
   }
 
   public showDialogue(payload: DialoguePayload) {
+    if (this.mobileMenuOpen || this.mobileEmotesOpen) {
+      this.mobileMenuOpen = false;
+      this.mobileEmotesOpen = false;
+      this.renderHud();
+    }
     this.dialogue = payload;
     this.renderDialogue();
     this.syncInputLock();
+  }
+
+  private flashItemTag() {
+    this.itemTagVisible = true;
+    const tag = this.hudLayer.querySelector('.active-item-tag');
+    if (tag) tag.classList.add('mobile-flash');
+    if (this.itemTagTimer !== null) window.clearTimeout(this.itemTagTimer);
+    this.itemTagTimer = window.setTimeout(() => {
+      this.itemTagVisible = false;
+      this.itemTagTimer = null;
+      const el = this.hudLayer.querySelector('.active-item-tag');
+      if (el) el.classList.remove('mobile-flash');
+    }, 1800);
+  }
+
+  private copyRoomInvite() {
+    const code = this.roomCode;
+    const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(code)}`;
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(inviteUrl).then(
+        () => this.showToast(`Link undangan & kode ${code} disalin! Kirim ke pasanganmu 💌`),
+        () => this.showToast(`Kode room: ${code} 💌`)
+      );
+    } else {
+      this.showToast(`Kode room: ${code} 💌`);
+    }
   }
 
   public setNetStatus(status: string, connected: boolean, roomCode: string) {
@@ -342,6 +415,11 @@ export class AppUI {
   }
 
   public openModal(modal: ActiveModal, opts?: ModalOpenOptions) {
+    if (this.mobileMenuOpen || this.mobileEmotesOpen) {
+      this.mobileMenuOpen = false;
+      this.mobileEmotesOpen = false;
+      if (this.controller.active) this.renderHud();
+    }
     if (modal !== 'festival') {
       this.stopFestivalGame();
     }
@@ -589,21 +667,76 @@ export class AppUI {
            </button>`
       : '';
 
+    const mobilePartnerChip = isCoop
+      ? partner
+        ? `<button id="ov-copy-room-m" class="cozy-pill partner-badge-m pointer-auto" title="Pasangan di ${getMapTitle(partner.map, world)} (Klik salin room)">
+             <span class="partner-dot"></span>
+             <span class="partner-name-m">${this.escapeHtml(partner.name)}</span>
+           </button>`
+        : `<button id="ov-copy-room-m" class="cozy-pill partner-badge-m pointer-auto" title="Salin kode room ${this.escapeHtml(this.roomCode)}">
+             <span class="partner-dot wait"></span>
+             <span class="partner-name-m">${this.escapeHtml(this.roomCode)}</span>
+           </button>`
+      : '';
+
+    const audioLabelMobile = audio.isMuted()
+      ? '🔇 Suara: Mati'
+      : audio.getStatus().playingBgm
+        ? '🔊 Suara: ♪ Aktif'
+        : '🔊 Suara: Aktif';
+
+    const mobileDrawerHtml = this.mobileMenuOpen
+      ? `
+        <div class="cozy-panel mobile-drawer pointer-auto">
+          <div class="mobile-drawer-loc">
+            <span>📍 ${getMapTitle(me.map, world)}</span>
+            ${partner ? `<span class="mobile-drawer-sub">💕 ${this.escapeHtml(partner.name)} di ${getMapTitle(partner.map, world)}</span>` : ''}
+          </div>
+          <button id="ov-btn-couple-m" class="mobile-drawer-item">
+            <span>💕 Buku Kita</span>
+            <span>${coupleBadge}</span>
+          </button>
+          <button id="ov-btn-craft-m" class="mobile-drawer-item">
+            <span>🔨 Rakit &amp; Mesin</span>
+          </button>
+          <button id="ov-btn-mute-m" class="mobile-drawer-item">${audioLabelMobile}</button>
+          <button id="ov-btn-menu-m" class="mobile-drawer-item">
+            <span>⚙️ Pengaturan &amp; Simpan</span>
+          </button>
+          ${
+            isCoop
+              ? `<button id="ov-copy-room-drawer" class="mobile-drawer-item">
+                   <span>💌 Salin Room (${this.escapeHtml(this.roomCode)})</span>
+                 </button>`
+              : ''
+          }
+        </div>
+      `
+      : '';
+
     this.hudLayer.innerHTML = `
       <div class="hud-top">
         <div class="cozy-pill hud-stats pointer-auto">
-          <span>${seasonEmoji(world.season)} ${this.escapeHtml(world.season)} Th.${world.year || 1} • Hari ${cday}${dayTag}</span>
-          <span class="hud-divider"></span>
-          <span>${getWeatherLabel(world.weather)}</span>
+          <span class="hud-full">${seasonEmoji(world.season)} ${this.escapeHtml(world.season)} Th.${world.year || 1} • Hari ${cday}${dayTag}</span>
+          <span class="hud-compact">${seasonEmoji(world.season)} H${cday}${dayTag} ${weatherEmoji(world.weather)}</span>
+          <span class="hud-divider hud-full"></span>
+          <span class="hud-full">${getWeatherLabel(world.weather)}</span>
           <span class="hud-divider"></span>
           <span id="ov-hud-clock">🕒 ${formatClock(world.minutes)}</span>
           <span class="hud-divider"></span>
           <span class="gold-text">💰 ${world.gold}g</span>
-          <span class="hud-divider"></span>
-          <span>📍 ${getMapTitle(me.map, world)}</span>
+          <span class="hud-divider hud-map-sep"></span>
+          <span class="hud-map-loc">📍 ${getMapTitle(me.map, world)}</span>
+          <span class="hud-divider hud-mobile-only"></span>
+          <span class="mini-gauge hud-mobile-only" title="Energi: ${me.energy}/${me.maxEnergy}">
+            <span>⚡</span><span class="mini-gauge-bar"><span class="mini-gauge-fill energy" style="width:${energyPct}%"></span></span><span class="mini-gauge-val">${me.energy}</span>
+          </span>
+          <span class="mini-gauge hud-mobile-only" title="Air Penyiram: ${me.waterLevel}/${me.maxWater}">
+            <span>💧</span><span class="mini-gauge-bar"><span class="mini-gauge-fill water" style="width:${waterPct}%"></span></span><span class="mini-gauge-val">${me.waterLevel}</span>
+          </span>
         </div>
 
-        <div class="hud-actions pointer-auto">
+        <div class="hud-actions hud-desktop-actions pointer-auto">
           ${partnerChip}
           <button id="ov-btn-couple" class="cozy-btn sm" title="Surat Cinta, Buku Kenangan, Peliharaan & Pernikahan (L)">💕 Kita ${coupleBadge}</button>
           <button id="ov-btn-craft" class="cozy-btn sm" title="Merakit Sprinkler, Peti Bersama, Tungku & Mesin Artisan (K)">🔨 Rakit</button>
@@ -613,6 +746,18 @@ export class AppUI {
           <button id="ov-btn-bag" class="cozy-btn sm" title="Tas (I)">🎒 Tas</button>
           <button id="ov-btn-mute" class="cozy-btn sm" title="Suara (M)">${audio.isMuted() ? '🔇' : audio.getStatus().playingBgm ? '🔊 ♪' : '🔊'}</button>
           <button id="ov-btn-menu" class="cozy-btn sm" title="Menu, Musik & Simpan">⚙️</button>
+        </div>
+
+        <div class="hud-mobile-actions pointer-auto">
+          ${mobilePartnerChip}
+          <button id="ov-btn-bag-m" class="cozy-btn icon-m" title="Tas">🎒</button>
+          <button id="ov-btn-board-m" class="cozy-btn icon-m" title="Desa, Quest & Kalender">
+            📋${questNotifCount > 0 ? `<span class="corner-badge">${questNotifCount}</span>` : ''}
+          </button>
+          <button id="ov-btn-drawer-m" class="cozy-btn icon-m ${this.mobileMenuOpen ? 'active' : ''}" title="Menu Lainnya">
+            ${this.mobileMenuOpen ? '✕' : '☰'}${!this.mobileMenuOpen && letterCount > 0 ? `<span class="corner-badge pink">${letterCount}</span>` : ''}
+          </button>
+          ${mobileDrawerHtml}
         </div>
       </div>
 
@@ -631,14 +776,14 @@ export class AppUI {
 
       <div class="hud-bottom">
         <div class="hud-subbar">
-          <div class="cozy-pill active-item-tag">
+          <div class="cozy-pill active-item-tag ${this.itemTagVisible ? 'mobile-flash' : ''}">
             ${
               activeDef
                 ? `<img class="pixel-img" src="${resolveIcon(activeDef.icon)}" alt="" /><span>${this.escapeHtml(activeDef.name)}${activeTierLabel}${activeDef.id === 'watering_can' ? ` (${me.waterLevel}/${me.maxWater})` : ''}</span>`
                 : '<span>Tangan Kosong</span>'
             }
           </div>
-          <div class="cozy-pill emote-strip pointer-auto">
+          <div class="cozy-pill emote-strip pointer-auto ${this.mobileEmotesOpen ? 'mobile-open' : ''}">
             <button class="emote-btn" data-emote="heart" title="Kirim cinta">❤️</button>
             <button class="emote-btn" data-emote="smile" title="Senyum">😊</button>
             <button class="emote-btn" data-emote="wave" title="Panggil pasangan">👋</button>
@@ -675,27 +820,47 @@ export class AppUI {
       this.renderHud();
     });
     this.hudLayer.querySelector('#ov-btn-menu')?.addEventListener('click', () => this.openModal('menu'));
+    this.hudLayer.querySelector('#ov-copy-room')?.addEventListener('click', () => this.copyRoomInvite());
 
-    this.hudLayer.querySelector('#ov-copy-room')?.addEventListener('click', () => {
-      const code = this.roomCode;
-      const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(code)}`;
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(inviteUrl).then(
-          () => this.showToast(`Link undangan & kode ${code} disalin! Kirim ke pasanganmu 💌`),
-          () => this.showToast(`Kode room: ${code} 💌`)
-        );
-      } else {
-        this.showToast(`Kode room: ${code} 💌`);
-      }
+    // Mobile compact HUD buttons & quick drawer
+    this.hudLayer.querySelector('#ov-btn-bag-m')?.addEventListener('click', () => this.openModal('inventory'));
+    this.hudLayer.querySelector('#ov-btn-board-m')?.addEventListener('click', () => this.openModal('board'));
+    this.hudLayer.querySelector('#ov-copy-room-m')?.addEventListener('click', () => this.copyRoomInvite());
+    this.hudLayer.querySelector('#ov-btn-drawer-m')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      audio.unlock();
+      this.mobileMenuOpen = !this.mobileMenuOpen;
+      if (this.mobileMenuOpen) this.mobileEmotesOpen = false;
+      this.renderHud();
+    });
+    this.hudLayer.querySelector('#ov-btn-couple-m')?.addEventListener('click', () => this.openModal('couple'));
+    this.hudLayer.querySelector('#ov-btn-craft-m')?.addEventListener('click', () => this.openModal('craft'));
+    this.hudLayer.querySelector('#ov-btn-mute-m')?.addEventListener('click', () => {
+      audio.toggleMute();
+      this.renderHud();
+    });
+    this.hudLayer.querySelector('#ov-btn-menu-m')?.addEventListener('click', () => this.openModal('menu'));
+    this.hudLayer.querySelector('#ov-copy-room-drawer')?.addEventListener('click', () => {
+      this.mobileMenuOpen = false;
+      this.renderHud();
+      this.copyRoomInvite();
     });
 
     this.hudLayer.querySelector('#ov-btn-gift')?.addEventListener('click', () => {
+      if (this.mobileEmotesOpen) {
+        this.mobileEmotesOpen = false;
+        this.renderHud();
+      }
       this.sceneGetter()?.triggerGift();
     });
 
     this.hudLayer.querySelectorAll<HTMLButtonElement>('[data-emote]').forEach((btn) => {
       btn.addEventListener('click', () => {
         audio.unlock();
+        if (this.mobileEmotesOpen) {
+          this.mobileEmotesOpen = false;
+          this.renderHud();
+        }
         this.controller.sendEmote(btn.dataset.emote as EmoteId);
       });
     });
@@ -703,6 +868,9 @@ export class AppUI {
     this.hudLayer.querySelectorAll<HTMLButtonElement>('[data-slot]').forEach((btn) => {
       btn.addEventListener('click', () => {
         audio.unlock();
+        this.mobileMenuOpen = false;
+        this.mobileEmotesOpen = false;
+        this.flashItemTag();
         this.controller.selectSlot(Number(btn.dataset.slot));
       });
     });
@@ -1855,6 +2023,8 @@ export class AppUI {
       this.activeModal = null;
       this.activeChestKey = null;
       this.dialogue = null;
+      this.mobileMenuOpen = false;
+      this.mobileEmotesOpen = false;
       this.hudLayer.innerHTML = '';
       this.modalLayer.innerHTML = '';
       this.dialogueLayer.innerHTML = '';
