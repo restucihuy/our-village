@@ -1,0 +1,13 @@
+[
+  { "id": "fish_mas", "name": "Ikan Mas", "location": "pond", "seasons": ["Musim Semi", "Musim Panas", "Musim Gugur", "Musim Dingin"], "weather": "any", "difficulty": 1, "weight": 32 },
+  { "id": "fish_lele", "name": "Lele Kolam", "location": "pond", "seasons": ["Musim Semi", "Musim Panas", "Musim Gugur"], "weather": "any", "difficulty": 2, "weight": 24 },
+  { "id": "fish_nila", "name": "Nila Segar", "location": "pond", "seasons": ["Musim Semi", "Musim Panas", "Musim Gugur", "Musim Dingin"], "weather": "any", "difficulty": 2, "weight": 22 },
+  { "id": "fish_udang", "name": "Udang Sungai", "location": "pond", "seasons": ["Musim Semi", "Musim Panas", "Musim Gugur", "Musim Dingin"], "weather": "any", "difficulty": 1, "weight": 20 },
+  { "id": "fish_koi", "name": "Ikan Koi Emas", "location": "pond", "seasons": ["Musim Semi", "Musim Gugur", "Musim Dingin"], "weather": "any", "difficulty": 3, "weight": 10 },
+  { "id": "fish_hujan", "name": "Ikan Hujan Langka", "location": "pond", "seasons": ["Musim Semi", "Musim Panas", "Musim Gugur"], "weather": "hujan", "difficulty": 4, "weight": 22 },
+
+  { "id": "fish_cumi", "name": "Cumi-Cumi Laut", "location": "ocean", "seasons": ["Musim Semi", "Musim Panas", "Musim Gugur", "Musim Dingin"], "weather": "any", "difficulty": 2, "weight": 30 },
+  { "id": "fish_gurita", "name": "Gurita Pantai", "location": "ocean", "seasons": ["Musim Semi", "Musim Panas", "Musim Gugur"], "weather": "any", "difficulty": 3, "weight": 20 },
+  { "id": "fish_tuna", "name": "Ikan Tuna Laut", "location": "ocean", "seasons": ["Musim Semi", "Musim Panas", "Musim Gugur", "Musim Dingin"], "weather": "any", "difficulty": 3, "weight": 22 },
+  { "id": "fish_bintang", "name": "Bintang Laut Emas", "location": "ocean", "seasons": ["Musim Semi", "Musim Panas", "Musim Gugur", "Musim Dingin"], "weather": "any", "difficulty": 1, "weight": 18 }
+]

@@ -1,0 +1,36 @@
+{
+  "cooking": [
+    { "id": "cook_sup_lobak", "outputId": "dish_sup_lobak", "outputQty": 1, "ingredients": [{ "itemId": "crop_lobak", "qty": 1 }, { "itemId": "crop_wortel", "qty": 1 }] },
+    { "id": "cook_pai_stroberi", "outputId": "dish_pai_stroberi", "outputQty": 1, "ingredients": [{ "itemId": "crop_stroberi", "qty": 2 }] },
+    { "id": "cook_tumis", "outputId": "dish_tumis", "outputQty": 1, "ingredients": [{ "itemId": "crop_kentang", "qty": 1 }, { "itemId": "crop_tomat", "qty": 1 }] },
+    { "id": "cook_ikan_bakar", "outputId": "dish_ikan_bakar", "outputQty": 1, "ingredients": [{ "itemId": "ANY_FISH", "qty": 1 }, { "itemId": "wood", "qty": 1 }] },
+    { "id": "cook_sushi", "outputId": "dish_sushi", "outputQty": 1, "ingredients": [{ "itemId": "ANY_FISH", "qty": 1 }, { "itemId": "fish_udang", "qty": 1 }] },
+    { "id": "cook_sup_labu", "outputId": "dish_sup_labu", "outputQty": 1, "ingredients": [{ "itemId": "crop_labu", "qty": 1 }, { "itemId": "crop_wortel", "qty": 1 }] },
+    { "id": "cook_jus_semangka", "outputId": "dish_jus_semangka", "outputQty": 1, "ingredients": [{ "itemId": "crop_semangka", "qty": 1 }] },
+    { "id": "cook_teh_tulip", "outputId": "dish_teh_tulip", "outputQty": 1, "ingredients": [{ "itemId": "crop_tulip", "qty": 1 }, { "itemId": "snack_tea", "qty": 1 }] },
+    { "id": "cook_omelet", "outputId": "dish_omelet", "outputQty": 1, "ingredients": [{ "itemId": "egg", "qty": 1 }, { "itemId": "art_cheese", "qty": 1 }] },
+    { "id": "cook_sate_cumi", "outputId": "dish_sate_cumi", "outputQty": 1, "ingredients": [{ "itemId": "fish_cumi", "qty": 1 }, { "itemId": "wood", "qty": 1 }] }
+  ],
+  "crafting": [
+    { "id": "craft_sprinkler", "outputId": "place_sprinkler", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 6 }, { "itemId": "stone", "qty": 4 }] },
+    { "id": "craft_sprinkler_super", "outputId": "place_sprinkler_super", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 8 }, { "itemId": "fiber", "qty": 4 }] },
+    { "id": "craft_chest", "outputId": "place_chest", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 2 }] },
+    { "id": "craft_fence", "outputId": "place_fence", "outputQty": 2, "ingredients": [{ "itemId": "wood", "qty": 3 }] },
+    { "id": "craft_lantern", "outputId": "place_lantern", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 4 }, { "itemId": "stone", "qty": 2 }] },
+    { "id": "craft_furnace", "outputId": "place_furnace", "outputQty": 1, "ingredients": [{ "itemId": "stone", "qty": 10 }, { "itemId": "ore_copper", "qty": 2 }] },
+    { "id": "craft_mayo", "outputId": "place_mayo", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 8 }, { "itemId": "stone", "qty": 4 }, { "itemId": "bar_copper", "qty": 1 }] },
+    { "id": "craft_cheese", "outputId": "place_cheese", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 6 }, { "itemId": "bar_copper", "qty": 1 }] },
+    { "id": "craft_jam", "outputId": "place_jam", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 6 }] }
+  ],
+  "artisan": [
+    { "id": "smelt_copper", "outputId": "bar_copper", "outputQty": 1, "ingredients": [{ "itemId": "ore_copper", "qty": 3 }, { "itemId": "wood", "qty": 1 }] },
+    { "id": "smelt_iron", "outputId": "bar_iron", "outputQty": 1, "ingredients": [{ "itemId": "ore_iron", "qty": 3 }, { "itemId": "wood", "qty": 1 }] },
+    { "id": "smelt_gold", "outputId": "bar_gold", "outputQty": 1, "ingredients": [{ "itemId": "ore_gold", "qty": 3 }, { "itemId": "wood", "qty": 1 }] },
+    { "id": "make_mayo", "outputId": "art_mayo", "outputQty": 1, "ingredients": [{ "itemId": "egg", "qty": 1 }] },
+    { "id": "make_cheese", "outputId": "art_cheese", "outputQty": 1, "ingredients": [{ "itemId": "milk", "qty": 1 }] },
+    { "id": "make_jam_stroberi", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_stroberi", "qty": 1 }] },
+    { "id": "make_jam_semangka", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_semangka", "qty": 1 }] },
+    { "id": "make_jam_labu", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_labu", "qty": 1 }] },
+    { "id": "make_jam_tomat", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_tomat", "qty": 1 }] }
+  ]
+}

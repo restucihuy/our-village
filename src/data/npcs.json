@@ -1,0 +1,208 @@
+[
+  {
+    "id": "pak_budi",
+    "name": "Pak Budi",
+    "title": "Pemilik Toko Benih",
+    "sprite": "OldMan",
+    "face": "OldMan_face",
+    "role": "shopkeeper",
+    "birthday": 5,
+    "bio": "Penjaga Toko Benih desa yang ramah dan selalu punya stok benih terbaik untuk kebun kalian.",
+    "loves": ["crop_kentang", "snack_tea"],
+    "likes": ["crop_lobak", "crop_wortel", "crop_tomat"],
+    "giftPerk": { "hearts": 2, "itemId": "seed_stroberi", "qty": 2, "text": "Kalian rajin sekali! Ini 2 Benih Stroberi bonus dari Pak Budi — nanti bisa panen berkali-kali!" },
+    "dialogues": {
+      "low": [
+        "Selamat datang di Alun-Alun! Kalau butuh benih atau bekal, mampir saja ke tokoku ya.",
+        "Lobak tumbuh paling cepat, cocok untuk modal awal kalian berdua!",
+        "Jangan lupa siram tanaman setiap hari sebelum tidur, nanti pagi langsung tumbuh segar."
+      ],
+      "mid": [
+        "Wah, kebun kalian makin subur saja! Desa jadi terasa hidup lagi berkat kalian berdua.",
+        "Rahasia ya: kalau sudah 3 hati akrab denganku, semua harga benih di tokoku kuberi diskon 10%!",
+        "Teh Melati hangat di sore hari itu nikmatnya tiada dua."
+      ],
+      "high": [
+        "Kalian berdua sudah kuanggap seperti keluarga sendiri! Semua barang di tokoku dapat diskon 10% khusus buat kalian.",
+        "Melihat kalian bekerja sama di ladang bikin aku ingat masa mudaku dulu. Jaga terus kekompakan kalian ya!"
+      ]
+    },
+    "schedule": [
+      { "time": 360, "tx": 10, "ty": 6, "dir": "down", "place": "Depan Toko Benih" },
+      { "time": 1020, "tx": 11, "ty": 11, "dir": "right", "place": "Dekat Sumur Desa" },
+      { "time": 1260, "tx": 10, "ty": 6, "dir": "down", "place": "Depan Toko Benih" }
+    ]
+  },
+  {
+    "id": "bu_siti",
+    "name": "Bu Siti",
+    "title": "Juru Masak Desa",
+    "sprite": "OldWoman",
+    "face": "OldWoman_face",
+    "role": "villager",
+    "birthday": 11,
+    "bio": "Nenek hangat yang gemar membuat pai stroberi dan onigiri untuk para warga desa.",
+    "loves": ["crop_stroberi", "crop_tulip", "snack_bread"],
+    "likes": ["crop_wortel", "crop_tomat", "crop_lobak"],
+    "giftPerk": { "hearts": 2, "itemId": "snack_bread", "qty": 2, "text": "Aduh, terima kasih sudah sering menyapa nenek! Ambil 2 Onigiri Hangat ini untuk bekal kalian berdua ya 💕" },
+    "dialogues": {
+      "low": [
+        "Senang sekali melihat pasangan muda merawat kebun itu lagi! Jangan lupa istirahat sebelum jam 02:00 malam ya, nak.",
+        "Kalau energimu tinggal sedikit, makan hasil panen atau Onigiri Hangat biar langsung segar lagi.",
+        "Stroberi segar di musim semi itu paling enak dibuat selai!"
+      ],
+      "mid": [
+        "Kalian berdua serasi sekali deh! Jangan lupa sesekali beri Bunga Tulip ke pasanganmu ya 🌸",
+        "Nenek paling suka jalan-jalan di dekat sumur siang hari, udaranya sejuk sekali.",
+        "Sering-sering cek Papan Pesanan di sebelah barat alun-alun ya, warga sering minta bantuan!"
+      ],
+      "high": [
+        "Setiap lihat kalian berdua lewat depan rumah nenek, hati nenek langsung hangat. Semoga selalu rukun dan bahagia terus ya!",
+        "Kalau butuh masakan hangat, rumah nenek selalu terbuka untuk kalian berdua 💕"
+      ]
+    },
+    "schedule": [
+      { "time": 360, "tx": 17, "ty": 7, "dir": "down", "place": "Halaman Rumah Merah" },
+      { "time": 600, "tx": 14, "ty": 10, "dir": "left", "place": "Alun-Alun Timur" },
+      { "time": 900, "tx": 19, "ty": 10, "dir": "down", "place": "Taman Timur" },
+      { "time": 1200, "tx": 17, "ty": 7, "dir": "down", "place": "Halaman Rumah Merah" }
+    ]
+  },
+  {
+    "id": "kang_joko",
+    "name": "Kang Joko",
+    "title": "Tukang Kayu & Pengrajin",
+    "sprite": "OldMan3",
+    "face": "OldMan3_face",
+    "role": "villager",
+    "birthday": 16,
+    "bio": "Pengrajin kayu pekerja keras yang merawat rumah-rumah dan balai di desa.",
+    "loves": ["wood", "stone", "snack_bread"],
+    "likes": ["fiber", "crop_kentang"],
+    "giftPerk": { "hearts": 2, "itemId": "wood", "qty": 12, "text": "Mantap, kawan! Ini 12 Kayu pilihan dari gudangku — simpan baik-baik buat proyek kebun kalian nanti!" },
+    "dialogues": {
+      "low": [
+        "Halo petani baru! Tebang pohon di kebun pakai Kapak dan pecah batu pakai Beliung ya.",
+        "Kayu dan batu dari kebunmu bisa dijual, atau disimpan untuk pesanan warga di papan quest.",
+        "Pondok kecil kalian itu dulu aku yang ikut merapikan atapnya, hehe!"
+      ],
+      "mid": [
+        "Pekerjaan di kebun memang capek, tapi kalau dikerjakan berdua pasti terasa ringan kan?",
+        "Siang-siang paling enak berteduh di bawah pohon sakura sebelah barat.",
+        "Kalau kamu punya kayu atau batu berlebih, aku selalu senang menerimanya!"
+      ],
+      "high": [
+        "Kalian berdua petani paling tangguh di desa ini! Kalau nanti mau memperluas rumah atau kandang, bilang saja ke Kang Joko!",
+        "Persahabatan kita kuat seperti kayu jati, hehe! Semangat terus berkebunnya!"
+      ]
+    },
+    "schedule": [
+      { "time": 360, "tx": 16, "ty": 17, "dir": "down", "place": "Depan Balai Kayu" },
+      { "time": 720, "tx": 5, "ty": 7, "dir": "right", "place": "Pohon Sakura Barat" },
+      { "time": 1080, "tx": 16, "ty": 17, "dir": "down", "place": "Depan Balai Kayu" }
+    ]
+  },
+  {
+    "id": "teh_mei",
+    "name": "Teh Mei",
+    "title": "Pecinta Bunga & Teh",
+    "sprite": "EggGirl",
+    "face": "EggGirl_face",
+    "role": "villager",
+    "birthday": 20,
+    "bio": "Gadis ceria yang merawat bunga-bunga liar dan meracik teh melati paling harum di desa.",
+    "loves": ["crop_tulip", "snack_tea", "crop_stroberi"],
+    "likes": ["seed_tulip", "crop_tomat"],
+    "giftPerk": { "hearts": 2, "itemId": "seed_tulip", "qty": 4, "text": "Yeay kita makin akrab! Ini 4 Benih Tulip manis buat mempercantik kebun kalian berdua 🌸" },
+    "dialogues": {
+      "low": [
+        "Haiii! Aku Mei! Suka banget deh lihat kebun sebelah akhirnya dirawat lagi 🌸",
+        "Tahukah kamu? Bunga Tulip yang mekar di kebun bisa dihadiahkan ke pasanganmu pakai tombol G lho!",
+        "Hari ke-14 nanti ada Hari Mekar Tulip di desa, jangan sampai kelewatan ya!"
+      ],
+      "mid": [
+        "Aroma bunga sakura sore-sore di sisi timur alun-alun itu romantis banget buat jalan berdua~",
+        "Kalau lagi capek nyiram kebun, minum Teh Melati hangat bikin tenang lagi 🍵",
+        "Aku suka banget sama Bunga Tulip warna merah muda!"
+      ],
+      "high": [
+        "Kalian itu pasangan favoritku di seluruh Our Village! Beneran bikin iri tapi ikut bahagia banget 💕",
+        "Semoga kebun kalian selalu penuh bunga mekar sepanjang tahun ya!"
+      ]
+    },
+    "schedule": [
+      { "time": 360, "tx": 6, "ty": 14, "dir": "right", "place": "Taman Bunga Selatan" },
+      { "time": 660, "tx": 8, "ty": 9, "dir": "down", "place": "Alun-Alun Barat" },
+      { "time": 960, "tx": 20, "ty": 11, "dir": "left", "place": "Pohon Sakura Timur" },
+      { "time": 1260, "tx": 6, "ty": 14, "dir": "right", "place": "Taman Bunga Selatan" }
+    ]
+  },
+  {
+    "id": "tuan_arga",
+    "name": "Tuan Arga",
+    "title": "Kepala Desa",
+    "sprite": "Inspector",
+    "face": "Inspector_face",
+    "role": "villager",
+    "birthday": 24,
+    "bio": "Kepala desa yang teliti menjaga papan pengumuman, kalender desa, dan senang mengamati bintang di malam hari.",
+    "loves": ["crop_tomat", "snack_tea", "crop_stroberi"],
+    "likes": ["crop_kentang", "wood", "stone"],
+    "giftPerk": { "hearts": 2, "itemId": "seed_tomat", "qty": 3, "text": "Sebagai apresiasi dari desa, terimalah 3 Benih Tomat unggulan ini. Panennya berulang setiap 3 hari!" },
+    "dialogues": {
+      "low": [
+        "Selamat datang di Our Village! Saya Arga, kepala desa di sini.",
+        "Jangan lupa periksa Papan Pesanan di sebelah saya — membantu warga adalah cara terbaik mempererat persahabatan.",
+        "Kamu juga bisa melihat jadwal ulang tahun warga di menu Kalender."
+      ],
+      "mid": [
+        "Laporan desa menunjukkan ekonomi kita meningkat sejak kalian mengelola kebun bersama. Kerja bagus!",
+        "Menjelang senja, saya suka berdiri di timur alun-alun menatap langit senja desa.",
+        "Memberi hadiah di hari ulang tahun warga memberi kesan dua kali lebih istimewa!"
+      ],
+      "high": [
+        "Our Village terasa jauh lebih hangat sejak kehadiran kalian berdua. Terima kasih sudah menjadikan tempat ini rumah kalian.",
+        "Pada hari ke-28 nanti, mari kita rayakan Malam Lampion Musim Semi bersama seluruh desa!"
+      ]
+    },
+    "schedule": [
+      { "time": 360, "tx": 8, "ty": 8, "dir": "down", "place": "Dekat Papan Pesanan" },
+      { "time": 780, "tx": 13, "ty": 8, "dir": "down", "place": "Tengah Alun-Alun" },
+      { "time": 1080, "tx": 19, "ty": 8, "dir": "right", "place": "Taman Langit Malam" }
+    ]
+  },
+  {
+    "id": "rino",
+    "name": "Rino",
+    "title": "Sahabat Kucing Miko",
+    "sprite": "Child",
+    "face": "Child_face",
+    "role": "villager",
+    "birthday": 8,
+    "bio": "Anak desa yang ceria, suka main dekat sumur dan sering mengintip kucing oranye Miko di kebun kalian.",
+    "loves": ["crop_stroberi", "crop_wortel", "snack_bread"],
+    "likes": ["crop_lobak", "crop_tulip", "fiber"],
+    "giftPerk": { "hearts": 2, "itemId": "seed_wortel", "qty": 4, "text": "Kakak baik banget! Rino nemu 4 Benih Wortel di dekat sumur, buat kakak berdua aja yaa! 🥕" },
+    "dialogues": {
+      "low": [
+        "Halo Kak! Kucing oranye Miko di kebun kalian lucu banget yaa, sudah dielus hari ini belum?",
+        "Aku suka main di dekat sumur desa. Airnya dingin dan jernih buat isi ulang penyiram!",
+        "Kalau pakai sabit ke rumput liar di kebun, kadang bisa nemu benih gratis lho!"
+      ],
+      "mid": [
+        "Kakak berdua kompak banget sih! Kapan-kapan ajak Rino lihat stroberi di kebun ya 🍓",
+        "Siang-siang aku suka berdiri dekat jalan barat buat lihat kebun kakak dari jauh!",
+        "Bu Siti sering kasih aku onigiri kalau sore. Enak banget!"
+      ],
+      "high": [
+        "Yeeey! Kakak berdua sahabat terbaik Rino nomor satu di desa! 🌟",
+        "Nanti kalau sudah besar, Rino juga mau punya kebun yang cantik seperti punya kalian berdua!"
+      ]
+    },
+    "schedule": [
+      { "time": 360, "tx": 11, "ty": 13, "dir": "down", "place": "Dekat Sumur Selatan" },
+      { "time": 720, "tx": 4, "ty": 11, "dir": "left", "place": "Gerbang Barat Desa" },
+      { "time": 1020, "tx": 18, "ty": 7, "dir": "down", "place": "Halaman Bu Siti" }
+    ]
+  }
+]
