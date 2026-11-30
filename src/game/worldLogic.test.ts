@@ -5,11 +5,16 @@ import {
   addItem,
   addPolaroidPhoto,
   addSkillXp,
+  adoptHorse,
   adoptSecondPet,
   advanceDay,
   attackMineMonsters,
+  boilSpaEggAtOnsen,
+  brushAnimal,
+  brushHorse,
   buyAnimal,
   buyFromShop,
+  buyTvShopItem,
   canMakeRecipe,
   catchFish,
   celebrateWedding,
@@ -23,6 +28,8 @@ import {
   claimMuseumMilestone,
   completeFestival,
   completeQuest,
+  completeStoryChapter,
+  computeFarmRating,
   contributeBundle,
   cookRecipe,
   countItem,
@@ -39,6 +46,8 @@ import {
   eatSlot,
   ensurePlayerInWorld,
   equipRing,
+  evaluateStoryChapterStatus,
+  feedAllAnimals,
   formatClock,
   getFestivalInfo,
   getItemSellPrice,
@@ -47,19 +56,25 @@ import {
   getSeasonalFestivalForWorld,
   getShopBuyPrice,
   getSkillLevel,
+  getSpriteHearts,
   getVillagerScheduleTarget,
+  giftHarvestSprite,
   giftItemToNpc,
   giftItemToPartner,
   hasRing,
   healInOnsen,
+  hireHarvestSprite,
   interactAt,
   isTileSolid,
+  markStoryCutsceneSeen,
+  offerToHarvestGoddess,
   openMineChest,
   performPartnerAction,
   petAnimal,
   pickupHouseFurniture,
   processArtisan,
   quickStackToChest,
+  recordMapVisit,
   repairIslandBoat,
   scoreGrangeDisplay,
   scoreVillageSoup,
@@ -70,9 +85,12 @@ import {
   setHouseStyle,
   shipItem,
   sortPlayerOrChest,
+  startIncubator,
   talkToNpc,
   tickWorldClock,
+  toggleGrazeBell,
   togglePetFollow,
+  toggleRideHorse,
   toggleSleep,
   unequipRing,
   unlockForestManual,
@@ -81,6 +99,9 @@ import {
   useActiveItemAt,
   useBombInMine,
   useChargedToolAt,
+  watchTvCookingShow,
+  whistleHorse,
+  winChickenSumo,
 } from './worldLogic';
 
 describe('Our Village worldLogic', () => {
@@ -329,7 +350,7 @@ describe('Our Village worldLogic', () => {
       players: legacyPlayers,
     });
     const migrated = deserializeWorld(v1Raw);
-    expect(migrated?.version).toBe(6);
+    expect(migrated?.version).toBe(7);
     expect(Object.keys(migrated?.friendships || {}).length).toBe(6);
     expect((migrated?.quests || []).length).toBeGreaterThanOrEqual(5);
     expect(countItem(migrated!.players.host, 'fishing_rod')).toBe(1);
@@ -1212,6 +1233,334 @@ describe('Our Village worldLogic', () => {
     expect(world.couple.secondPetAdopted).toBe(true);
     expect(world.couple.secondPetName).toBe('Bobi');
     expect(world.gold).toBe(550);
+  });
+
+  it('supports v7 Main Storyline (Prolog + Chapters 1..5 + 4 Lights + Epilogue) & Farm Rating 0-100%', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    const host = world.players.host;
+    expect(world.version).toBe(7);
+    expect(world.story.prologSeen).toBe(false);
+    expect(world.story.chapter).toBe(1);
+
+    markStoryCutsceneSeen(world, 'story_prolog', 'Berjanji menghidupkan kembali Kebun Kakek');
+    expect(world.story.prologSeen).toBe(true);
+    expect(world.story.choiceNotes).toContain('Berjanji menghidupkan kembali Kebun Kakek');
+
+    // Chapter 1: meet 3 villagers, harvest 1 crop, ship 1 item
+    expect(evaluateStoryChapterStatus(world).readyToClaim).toBe(false);
+    world.metNpcIds = ['pak_budi', 'bu_siti', 'teh_mei'];
+    world.totalHarvested = 1;
+    world.totalShipped = 1;
+    expect(evaluateStoryChapterStatus(world).readyToClaim).toBe(true);
+    const ch1 = completeStoryChapter(world, 'host', 1);
+    expect(ch1.ok).toBe(true);
+    expect(ch1.openStoryCutscene).toBe('story_ch1');
+    expect(world.story.chapter).toBe(2);
+    expect(world.powerBerries).toContain('pb_story_ch1');
+    expect(host.maxEnergy).toBe(115);
+
+    // Chapter 2: 1 bundle done, 2 villagers >= 2 hearts, 1 animal/horse
+    world.bundles.farm_bundle = COMMUNITY_BUNDLES[0].slots.map((s) => s.id);
+    world.friendships.pak_budi.points = 200;
+    world.friendships.bu_siti.points = 200;
+    world.gold = 2000;
+    expect(adoptHorse(world, 'host', 'Bayu').ok).toBe(true);
+    expect(evaluateStoryChapterStatus(world).readyToClaim).toBe(true);
+    const ch2 = completeStoryChapter(world, 'host', 2);
+    expect(ch2.ok).toBe(true);
+    expect(world.story.lightsLit).toContain('farm');
+    expect(world.story.chapter).toBe(3);
+
+    // Chapter 3: visit forest, Mine Floor 5+, Lantern Crystal
+    recordMapVisit(world, 'forest');
+    world.maxMineFloorUnlocked = 5;
+    world.story.foundLanternCrystal = true;
+    const ch3 = completeStoryChapter(world, 'host', 3);
+    expect(ch3.ok).toBe(true);
+    expect(world.story.lightsLit).toEqual(expect.arrayContaining(['farm', 'nature', 'fire']));
+    expect(world.powerBerries).toContain('pb_story_ch3');
+    expect(host.maxEnergy).toBe(130);
+
+    // Chapter 4: boat repaired, visited island & lighthouse
+    world.boatRepaired = true;
+    recordMapVisit(world, 'island');
+    world.story.visitedLighthouse = true;
+    const ch4 = completeStoryChapter(world, 'host', 4);
+    expect(ch4.ok).toBe(true);
+    expect(world.story.lightsLit).toHaveLength(4);
+    expect(world.story.chapter).toBe(5);
+
+    // Chapter 5 Finale -> Epilogue + Grandpa Lantern Statue + 1000g!
+    const gBefore = world.gold;
+    const ch5 = completeStoryChapter(world, 'host', 5);
+    expect(ch5.ok).toBe(true);
+    expect(ch5.openStoryCutscene).toBe('story_ch5');
+    expect(world.story.epilogueUnlocked).toBe(true);
+    expect(countItem(host, 'furn_grandpa_statue')).toBe(1);
+    expect(world.gold).toBe(gBefore + 1000);
+
+    const rating = computeFarmRating(world);
+    expect(rating.totalPct).toBeGreaterThanOrEqual(25);
+    expect(rating.categories).toHaveLength(7);
+  });
+
+  it('supports v7 Stamina + Fatigue overwork, Onsen Fatigue heal & Spa-Boiled Egg, and Power Berry Max Energy preservation', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    ensurePlayerInWorld(world, 'guest', 'Nadia', 'Princess');
+    const host = world.players.host;
+
+    // Working at 0 energy builds Fatigue instead of hard blocking immediately!
+    host.energy = 0;
+    host.fatigue = 0;
+    host.selectedSlot = 0; // hoe
+    const overwork = useActiveItemAt(world, 'host', 'farm', 10, 15);
+    expect(overwork.ok).toBe(true);
+    expect(host.fatigue).toBeGreaterThan(0);
+
+    // Onsen heals Energy, HP, AND clears Fatigue back to 0!
+    host.map = 'forest';
+    host.hp = 60;
+    expect(healInOnsen(world, 'host').ok).toBe(true);
+    expect(host.fatigue).toBe(0);
+
+    // Boil Egg at Onsen -> Spa-Boiled Egg!
+    addItem(host, 'egg', 1);
+    const boiled = boilSpaEggAtOnsen(world, 'host');
+    expect(boiled.ok).toBe(true);
+    expect(countItem(host, 'spa_egg')).toBe(1);
+    host.energy = 30;
+    host.fatigue = 50;
+    const spaIdx = host.inventory.findIndex((s) => s?.itemId === 'spa_egg');
+    expect(eatSlot(world, 'host', spaIdx).ok).toBe(true);
+    expect(host.energy).toBeGreaterThan(70);
+    expect(host.fatigue).toBe(0);
+
+    // Power Berry Max Energy persists across Wedding AND Day Advance!
+    world.powerBerries.push('pb_story_ch1', 'pb_goddess');
+    world.gold = 1000;
+    expect(celebrateWedding(world, 'host').ok).toBe(true);
+    expect(host.maxEnergy).toBe(145); // 100 base + 15 wedding + 2*15 power berries!
+    advanceDay(world, false, () => 0.9);
+    expect(host.maxEnergy).toBe(145);
+  });
+
+  it('supports v7 Interactive 4-Channel House TV: Cooking Show unlocks, TV Shopping next-morning delivery & perks', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    const host = world.players.host;
+    world.gold = 3500;
+
+    // House TV & Story Book interactables open the right modals
+    expect(interactAt(world, 'host', 'house', 4, 1).openModal).toBe('tv');
+    expect(interactAt(world, 'host', 'house', 2, 2).openModal).toBe('story');
+
+    // Watch TV Cooking Show unlocks secret recipe
+    expect(watchTvCookingShow(world, 'host', 'cook_ramen_onsen').ok).toBe(true);
+    expect(world.tvUnlockedRecipes).toContain('cook_ramen_onsen');
+    addItem(host, 'spa_egg', 1);
+    addItem(host, 'crop_wortel', 1);
+    expect(cookRecipe(world, 'host', 'cook_ramen_onsen').ok).toBe(true);
+    expect(countItem(host, 'dish_ramen_onsen')).toBe(1);
+
+    // Order TV Shopping items -> pending until next morning -> delivered on advanceDay!
+    expect(buyTvShopItem(world, 'host', 'tv_vase').ok).toBe(true);
+    expect(buyTvShopItem(world, 'host', 'tv_basket').ok).toBe(true);
+    expect(buyTvShopItem(world, 'host', 'tv_seasoning').ok).toBe(true);
+    expect(buyTvShopItem(world, 'host', 'tv_power_berry').ok).toBe(true);
+    expect(world.tvPendingOrders).toHaveLength(4);
+
+    advanceDay(world, false, () => 0.9);
+    world.daySummary = null;
+    expect(world.tvPendingOrders).toHaveLength(0);
+    expect(world.tvOwnedItems).toEqual(expect.arrayContaining(['tv_vase', 'tv_basket', 'tv_seasoning', 'tv_power_berry']));
+    expect(world.powerBerries).toContain('pb_tv_shop');
+    expect(host.maxEnergy).toBe(115);
+
+    // TV Basket adds +12% shipping gold!
+    addItem(host, 'crop_lobak', 1); // base 50g -> 56g with +12%
+    const lobSlot = host.inventory.findIndex((s) => s?.itemId === 'crop_lobak');
+    expect(shipItem(world, 'host', lobSlot, 1).ok).toBe(true);
+    const sum = advanceDay(world, false, () => 0.9);
+    expect(sum.totalGold).toBe(56);
+
+    // TV Seasoning boosts cooked kitchen dishes energy restore by +25%!
+    world.daySummary = null;
+    host.energy = 20;
+    addItem(host, 'dish_sup_lobak', 1); // base 45 or 50 -> +25% boost!
+    const dishIdx = host.inventory.findIndex((s) => s?.itemId === 'dish_sup_lobak');
+    expect(eatSlot(world, 'host', dishIdx).ok).toBe(true);
+    expect(host.energy).toBeGreaterThan(70);
+  });
+
+  it('supports v7 Harvest Sprites AI Helpers (gift, hire, morning auto-chores) & Harvest Goddess Offerings', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    const host = world.players.host;
+
+    // Village Sprites Hut & Farm Goddess Shrine interactables
+    expect(interactAt(world, 'host', 'village', 3, 15).openModal).toBe('sprites');
+    expect(interactAt(world, 'host', 'farm', 26, 15).openModal).toBe('goddess');
+
+    // Hiring blocked before 1 heart
+    expect(hireHarvestSprite(world, 'host', 'biru', 3).ok).toBe(false);
+
+    // Gift loved item (honey_flower) gives 55 pts -> >= 1 heart immediately -> unlocks hiring!
+    addItem(host, 'honey_flower', 5);
+    const hSlot = host.inventory.findIndex((s) => s?.itemId === 'honey_flower');
+    expect(giftHarvestSprite(world, 'host', 'biru', hSlot).ok).toBe(true);
+    expect(getSpriteHearts(world, 'biru')).toBeGreaterThanOrEqual(1);
+    expect(hireHarvestSprite(world, 'host', 'biru', 3).ok).toBe(true);
+    expect(world.sprites.biru.contractDays).toBe(3);
+
+    // Also hire Hijau (harvest) and Merah (animals) after raising hearts
+    world.sprites.hijau.points = 100;
+    world.sprites.merah.points = 100;
+    expect(hireHarvestSprite(world, 'host', 'hijau', 3).ok).toBe(true);
+    expect(hireHarvestSprite(world, 'host', 'merah', 3).ok).toBe(true);
+
+    // Reaching 3 hearts with a sprite grants pb_sprites Power Berry!
+    world.sprites.hijau.points = 120;
+    const hSlot2 = host.inventory.findIndex((s) => s?.itemId === 'honey_flower');
+    expect(giftHarvestSprite(world, 'host', 'hijau', hSlot2).ok).toBe(true);
+    expect(world.powerBerries).toContain('pb_sprites');
+
+    // Setup unwatered plot, ripe plot, and hungry animal -> advanceDay runs all 3 sprites!
+    world.tomorrowWeather = 'cerah';
+    world.plots['10,15'] = { tilled: true, watered: false, cropId: 'lobak', daysGrown: 0, stage: 1, ripe: false };
+    world.plots['11,15'] = { tilled: true, watered: false, cropId: 'lobak', daysGrown: 2, stage: 3, ripe: true };
+    world.gold = 1000;
+    expect(buyAnimal(world, 'host', 'chicken', 'Ciko').ok).toBe(true);
+    world.animals[0].isAdult = true;
+    world.animals[0].productReady = true;
+    world.animals[0].fedToday = false;
+
+    const sum = advanceDay(world, false, () => 0.9);
+    world.daySummary = null;
+    expect(world.plots['10,15']?.watered).toBe(true); // watered by Biru!
+    expect(world.plots['11,15']?.cropId).toBeUndefined(); // harvested to shipping bin by Hijau!
+    expect(world.animals[0].fedToday).toBe(true); // tended by Merah!
+    expect(sum.eventNote).toContain('Kurcaci Kebun');
+
+    // Harvest Goddess Offerings: 3x grants Power Berry, 5x grants Lantern Crystal!
+    addItem(host, 'crop_lobak', 6);
+    for (let i = 1; i <= 5; i++) {
+      world.goddessOfferedToday = false;
+      host.energy = 20;
+      host.fatigue = 40;
+      const idx = host.inventory.findIndex((s) => s?.itemId === 'crop_lobak');
+      expect(offerToHarvestGoddess(world, 'host', idx).ok).toBe(true);
+      expect(host.energy).toBe(host.maxEnergy);
+      expect(host.fatigue).toBe(0);
+    }
+    expect(world.powerBerries).toContain('pb_goddess');
+    expect(world.story.foundLanternCrystal).toBe(true);
+    expect(countItem(host, 'lantern_crystal')).toBe(1);
+  });
+
+  it('supports v7 Horse, Sheep & Yarn Loom, Husbandry (Feed/Bell/Incubator), Chicken Sumo Champion, Tier 4 Mystrile & v6 Migration', () => {
+    const world = createInitialWorld('host', 'Raka', 'Boy');
+    const host = world.players.host;
+    world.gold = 8000;
+
+    // Adopt Horse pony -> brush up to 4 hearts matures it -> ride outdoors, whistle, block indoors!
+    expect(adoptHorse(world, 'host', 'Angin').ok).toBe(true);
+    expect(world.horse.owned).toBe(true);
+    expect(world.horse.isAdult).toBe(false);
+    expect(toggleRideHorse(world, 'host').ok).toBe(false);
+    world.horse.hearts = 3;
+    expect(brushHorse(world, 'host').ok).toBe(true);
+    expect(world.horse.isAdult).toBe(true);
+
+    host.map = 'farm';
+    expect(toggleRideHorse(world, 'host').ok).toBe(true);
+    expect(host.ridingHorse).toBe(true);
+    expect(toggleRideHorse(world, 'host').ok).toBe(true);
+    expect(host.ridingHorse).toBe(false);
+    expect(whistleHorse(world, 'host').ok).toBe(true);
+    expect(host.ridingHorse).toBe(true);
+    host.map = 'house';
+    expect(toggleRideHorse(world, 'host').ok).toBe(false);
+    expect(host.ridingHorse).toBe(false);
+
+    // Adopt Sheep -> produces wool next morning -> Loom spins art_yarn & triggers 2-day wool regrow!
+    expect(buyAnimal(world, 'host', 'sheep', 'Woli').ok).toBe(true);
+    const sheep = world.animals.find((a) => a.kind === 'sheep')!;
+    expect(sheep.isAdult).toBe(true);
+    world.tomorrowWeather = 'cerah';
+    advanceDay(world, false, () => 0.9);
+    world.daySummary = null;
+    expect(sheep.productReady).toBe(true);
+    expect(petAnimal(world, 'host', sheep.id, () => 0.9).ok).toBe(true);
+    expect(sheep.woolCooldown).toBe(2);
+    expect(countItem(host, 'wool')).toBe(1);
+    expect(processArtisan(world, 'host', 'make_yarn').ok).toBe(true);
+    expect(countItem(host, 'art_yarn')).toBe(1);
+
+    // Feed All Animals, Brush Animal, Graze Bell (blocked in rain, works in sun), & Egg Incubator!
+    sheep.fedToday = false;
+    addItem(host, 'fodder', 2);
+    expect(feedAllAnimals(world, 'host').ok).toBe(true);
+    expect(sheep.fedToday).toBe(true);
+    expect(brushAnimal(world, 'host', sheep.id).ok).toBe(true);
+
+    world.weather = 'hujan';
+    expect(toggleGrazeBell(world, 'host').ok).toBe(false);
+    world.weather = 'cerah';
+    expect(toggleGrazeBell(world, 'host').ok).toBe(true);
+    expect(sheep.grazingOutside).toBe(true);
+
+    addItem(host, 'egg', 1);
+    expect(startIncubator(world, 'host', 'Piyo').ok).toBe(true);
+    expect(world.incubator.active).toBe(true);
+    for (let d = 0; d < 2; d++) {
+      world.tomorrowWeather = 'cerah';
+      advanceDay(world, false, () => 0.9);
+      world.daySummary = null;
+    }
+    expect(world.incubator.active).toBe(false);
+    const chick = world.animals.find((a) => a.name === 'Piyo');
+    expect(chick).toBeTruthy();
+    expect(chick!.isAdult).toBe(false); // Hatches as adorable baby chick!
+    for (let d = 0; d < 2; d++) {
+      world.tomorrowWeather = 'cerah';
+      advanceDay(world, false, () => 0.9);
+      world.daySummary = null;
+    }
+    expect(chick!.isAdult).toBe(true); // Matures into adult after 2 days!
+
+    // Chicken Sumo Victory crowns Champion Chicken (+300g + Power Berry) -> lays Gold Eggs!
+    const g0 = world.gold;
+    expect(winChickenSumo(world, 'host', chick!.id).ok).toBe(true);
+    expect(chick!.isChampion).toBe(true);
+    expect(world.gold).toBe(g0 + 300);
+    expect(world.powerBerries).toContain('pb_festival');
+    chick!.isAdult = true;
+    chick!.productReady = true;
+    expect(petAnimal(world, 'host', chick!.id, () => 0.9).ok).toBe(true);
+    expect(host.inventory.some((s) => s?.itemId === 'egg' && s.quality === 2)).toBe(true);
+
+    // Tool Mastery 100% -> -20% upgrade discount + Tier 4 Mystrile (80 water & 3x5 AoE)!
+    host.toolLevels.watering_can = 3;
+    host.toolXp!.watering_can = 100;
+    addItem(host, 'bar_iridium', 5);
+    const gPre = world.gold;
+    expect(upgradeTool(world, 'host', 'watering_can').ok).toBe(true);
+    expect(host.toolLevels.watering_can).toBe(4);
+    expect(host.maxWater).toBe(80);
+    expect(world.gold).toBe(gPre - 1600); // 2000g * 0.8 = 1600g!
+
+    // v6 Legacy Save Migration preserves data & fills all v7 defaults!
+    const legacyV6 = JSON.parse(serializeWorld(world));
+    legacyV6.version = 6;
+    delete legacyV6.story;
+    delete legacyV6.horse;
+    delete legacyV6.sprites;
+    delete legacyV6.powerBerries;
+    delete legacyV6.tvOwnedItems;
+    const migrated = deserializeWorld(JSON.stringify(legacyV6));
+    expect(migrated?.version).toBe(7);
+    expect(migrated?.story.chapter).toBe(1);
+    expect(migrated?.sprites.biru).toBeTruthy();
+    expect(migrated?.horse.owned).toBe(false);
+    expect(migrated?.powerBerries).toEqual([]);
   });
 });
 

@@ -32,6 +32,7 @@ const controller = new GameController({
   onEffect: (effect) => sceneInstance?.spawnEffect(effect),
   onSwing: (playerId, itemId, dir, tx, ty) => sceneInstance?.playToolSwing(playerId, itemId, dir, tx, ty),
   onTransition: (label) => uiInstance?.playTransitionCurtain(label),
+  onStoryCutscene: (cutsceneId) => uiInstance?.openStoryCutscene(cutsceneId),
 });
 
 sceneInstance = new VillageScene();

@@ -1,4 +1,14 @@
 import { resolveIcon } from '../data/iconData';
+import {
+  HARVEST_SPRITES,
+  POWER_BERRIES,
+  STORY_CHAPTERS,
+  STORY_CUTSCENES,
+  TV_COOKING_SHOWS,
+  TV_SECRET_TIPS,
+  TV_SHOP_CATALOG,
+  VILLAGE_LIGHTS,
+} from '../data/story';
 import { audio, type SfxName } from '../game/audio';
 import {
   ANIMAL_BY_KIND,
@@ -53,22 +63,27 @@ import type {
   PolaroidPhoto,
   RecipeDef,
   SeasonId,
+  SpriteId,
   UpgradeableToolId,
   WorldState,
 } from '../game/types';
 import {
   FOREST_MANUAL_UNLOCK_COST,
+  HORSE_ADOPT_COST,
   HOUSE_LV3_UPGRADE_COST,
   HOUSE_UPGRADE_COST,
   MAX_ANIMALS,
   MAX_MINE_FLOOR,
+  TOOL_MASTERY_MAX_XP,
   WEDDING_RING_PRICE,
   canCompleteQuest,
   canMakeRecipe,
+  computeFarmRating,
   countItem,
   countItemWithMinQuality,
   deleteSaveSlot,
   deserializeWorld,
+  evaluateStoryChapterStatus,
   formatClock,
   getArtisanKindForRecipe,
   getBirthdayVillagers,
@@ -81,6 +96,7 @@ import {
   getSeasonalFestivalForWorld,
   getShopBuyPrice,
   getSkillLevel,
+  getSpriteHearts,
   getVillagerScheduleTarget,
   getWeatherLabel,
   getXpForNextLevel,
@@ -95,7 +111,7 @@ type ActiveModal = null | ModalType | 'inventory' | 'menu' | 'craft';
 type BoardTab = 'quests' | 'villagers' | 'skills' | 'calendar';
 type BlacksmithTab = 'tools' | 'house' | 'smelt';
 type CoupleTab = 'letters' | 'polaroids' | 'memories' | 'romance' | 'style';
-type ArtisanKind = 'furnace' | 'mayo' | 'cheese' | 'jam' | 'coffee_maker';
+type ArtisanKind = 'furnace' | 'mayo' | 'cheese' | 'jam' | 'coffee_maker' | 'loom';
 type TouchControlKey = 'move' | 'use' | 'act' | 'emote';
 
 interface TouchSlotPos {
@@ -305,12 +321,32 @@ export class AppUI {
   private loadingTipIdx = Math.floor(Math.random() * LOADING_TIPS.length);
   private loadingTipTimer: number | null = null;
 
+  private tvChannel: 1 | 2 | 3 | 4 = 1;
+  private storyTab: 'chapter' | 'rating' | 'berries' = 'chapter';
+  private activeCutsceneId: string | null = null;
+  private cutsceneStepIdx = 0;
+  private cutsceneReply: { speaker: string; face: string; text: string } | null = null;
+  private cutsceneChoiceNote: string | undefined = undefined;
+  private sumoSession: {
+    running: boolean;
+    finished: boolean;
+    won: boolean;
+    pos: number; // -100 (lose) .. +100 (win)
+    timer: number | null;
+    animalId?: string;
+    chickenName: string;
+    hearts: number;
+  } | null = null;
+  private selectedSpriteGiftSlot: number | null = null;
+  private selectedSumoChickenId: string | null = null;
+
   private toastEl!: HTMLDivElement;
   private toastTimer: number | null = null;
   private hudLayer!: HTMLDivElement;
   private chatLayer!: HTMLDivElement;
   private minimapLayer!: HTMLDivElement;
   private modalLayer!: HTMLDivElement;
+  private cutsceneLayer!: HTMLDivElement;
   private fishingLayer!: HTMLDivElement;
   private lobbyLayer!: HTMLDivElement;
   private dialogueLayer!: HTMLDivElement;
@@ -373,6 +409,7 @@ export class AppUI {
       <div id="ov-fishing"></div>
       <div id="ov-lobby"></div>
       <div id="ov-layout-editor"></div>
+      <div id="ov-cutscene"></div>
       <div id="ov-curtain"></div>
       <div id="ov-loading"></div>
       <div id="ov-camera-flash" class="camera-flash"></div>
@@ -384,6 +421,7 @@ export class AppUI {
     this.chatLayer = this.root.querySelector('#ov-chat') as HTMLDivElement;
     this.dialogueLayer = this.root.querySelector('#ov-dialogue') as HTMLDivElement;
     this.modalLayer = this.root.querySelector('#ov-modal') as HTMLDivElement;
+    this.cutsceneLayer = this.root.querySelector('#ov-cutscene') as HTMLDivElement;
     this.fishingLayer = this.root.querySelector('#ov-fishing') as HTMLDivElement;
     this.lobbyLayer = this.root.querySelector('#ov-lobby') as HTMLDivElement;
     this.layoutEditorLayer = this.root.querySelector('#ov-layout-editor') as HTMLDivElement;
@@ -958,6 +996,25 @@ export class AppUI {
         return;
       }
 
+      if (this.activeCutsceneId) {
+        if (e.code === 'Escape') {
+          this.closeStoryCutscene();
+        } else if (e.code === 'Space' || e.code === 'Enter') {
+          const nextBtn = this.cutsceneLayer.querySelector('#ov-cs-next') as HTMLButtonElement | null;
+          if (nextBtn) {
+            e.preventDefault();
+            nextBtn.click();
+          }
+        }
+        return;
+      }
+
+      if (this.activeModal === 'chicken_sumo' && this.sumoSession?.running && e.code === 'Space') {
+        e.preventDefault();
+        this.cheerChickenSumo();
+        return;
+      }
+
       if (e.code === 'Escape') {
         if (this.layoutEditorOpen) {
           this.closeLayoutEditor(false);
@@ -992,6 +1049,15 @@ export class AppUI {
         this.openModal('craft');
       } else if (e.code === 'KeyL') {
         this.openModal('couple');
+      } else if (e.code === 'KeyJ') {
+        this.openModal('story');
+      } else if (e.code === 'KeyH') {
+        const w = this.controller.world;
+        const me = this.controller.getLocalPlayer();
+        if (w?.horse?.owned) {
+          if (me?.ridingHorse) this.controller.toggleRideHorse();
+          else this.controller.whistleHorse();
+        }
       } else if (e.code === 'KeyQ') {
         this.boardTab = 'quests';
         this.openModal('board');
@@ -1228,10 +1294,154 @@ export class AppUI {
       this.activeModal !== null ||
       this.dialogue !== null ||
       this.fishingSession !== null ||
-      this.layoutEditorOpen;
+      this.layoutEditorOpen ||
+      this.activeCutsceneId !== null;
     const blocked = !this.controller.active || busy;
     this.controller.setModalOpen(busy);
     this.sceneGetter()?.setInputBlocked(blocked);
+  }
+
+  private stopChickenSumo() {
+    if (this.sumoSession?.timer) {
+      clearInterval(this.sumoSession.timer);
+    }
+    this.sumoSession = null;
+  }
+
+  public openStoryCutscene(cutsceneId: string) {
+    if (!STORY_CUTSCENES[cutsceneId]) return;
+    if (this.activeModal && this.activeModal !== 'summary') {
+      this.activeModal = null;
+      this.modalLayer.innerHTML = '';
+    }
+    this.activeCutsceneId = cutsceneId;
+    this.cutsceneStepIdx = 0;
+    this.cutsceneReply = null;
+    this.cutsceneChoiceNote = undefined;
+    audio.playSfx('emote', 0.65);
+    this.renderStoryCutscene();
+    this.syncInputLock();
+  }
+
+  private closeStoryCutscene() {
+    const id = this.activeCutsceneId;
+    const note = this.cutsceneChoiceNote;
+    this.activeCutsceneId = null;
+    this.cutsceneStepIdx = 0;
+    this.cutsceneReply = null;
+    this.cutsceneChoiceNote = undefined;
+    this.cutsceneLayer.innerHTML = '';
+    if (id) {
+      this.controller.markCutsceneSeen(id, note);
+    }
+    this.syncInputLock();
+  }
+
+  private renderStoryCutscene() {
+    if (!this.activeCutsceneId) {
+      this.cutsceneLayer.innerHTML = '';
+      return;
+    }
+    const def = STORY_CUTSCENES[this.activeCutsceneId];
+    if (!def) {
+      this.closeStoryCutscene();
+      return;
+    }
+    const step = def.steps[this.cutsceneStepIdx];
+    if (!step) {
+      this.closeStoryCutscene();
+      return;
+    }
+    const isLastStep = this.cutsceneStepIdx >= def.steps.length - 1;
+    const showingReply = Boolean(this.cutsceneReply);
+    const speaker = this.cutsceneReply ? this.cutsceneReply.speaker : step.speaker;
+    const face = this.cutsceneReply ? this.cutsceneReply.face : step.face;
+    const text = this.cutsceneReply ? this.cutsceneReply.text : step.text;
+    const hasChoices = !showingReply && Array.isArray(step.choices) && step.choices.length > 0;
+    const progressDots = def.steps
+      .map((_, i) => `<span class="cs-dot ${i <= this.cutsceneStepIdx ? 'on' : ''}"></span>`)
+      .join('');
+
+    this.cutsceneLayer.innerHTML = `
+      <div class="story-cutscene-backdrop mood-${def.mood} pointer-auto" id="ov-cs-wrap">
+        <div class="story-cs-sparkles" aria-hidden="true"></div>
+        <div class="story-cs-stage">
+          <div class="story-cs-banner">
+            <div>
+              <div class="story-cs-kicker">${def.chapter === 0 ? '📜 PROLOG' : `📖 BAB ${def.chapter}`}</div>
+              <div class="story-cs-title">${this.escapeHtml(def.title)}</div>
+              <div class="story-cs-sub">${this.escapeHtml(def.subtitle)}</div>
+            </div>
+            <button class="cozy-btn sm" id="ov-cs-skip">Lewati ⏭</button>
+          </div>
+
+          <div class="story-cs-box">
+            <div class="story-cs-portrait">
+              ${face ? `<img class="pixel-img" src="${resolveIcon(face)}" alt="${this.escapeHtml(speaker)}" />` : '<span>📜</span>'}
+            </div>
+            <div class="story-cs-body">
+              <div class="story-cs-speaker">
+                ${this.escapeHtml(speaker)}
+                ${!showingReply && step.role ? `<span class="story-cs-role">• ${this.escapeHtml(step.role)}</span>` : ''}
+              </div>
+              <div class="story-cs-text">${this.escapeHtml(text)}</div>
+              ${
+                hasChoices
+                  ? `<div class="story-cs-choices">
+                      ${step.choices!
+                        .map(
+                          (c, idx) =>
+                            `<button class="cozy-btn story-choice-btn" data-cs-choice="${idx}">${this.escapeHtml(c.label)}</button>`
+                        )
+                        .join('')}
+                    </div>`
+                  : `<div class="story-cs-foot">
+                      <div class="cs-dots">${progressDots}</div>
+                      <button class="cozy-btn primary" id="ov-cs-next">
+                        ${isLastStep ? '✨ Mulai / Lanjutkan' : 'Lanjut ▸'}
+                      </button>
+                    </div>`
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.cutsceneLayer.querySelector('#ov-cs-skip')?.addEventListener('click', () => {
+      audio.playSfx('ui_ok');
+      this.closeStoryCutscene();
+    });
+    this.cutsceneLayer.querySelector('#ov-cs-next')?.addEventListener('click', () => {
+      audio.playSfx('ui_ok');
+      if (showingReply || isLastStep) {
+        if (isLastStep) {
+          this.closeStoryCutscene();
+          return;
+        }
+        this.cutsceneReply = null;
+        this.cutsceneStepIdx += 1;
+        this.renderStoryCutscene();
+      } else {
+        this.cutsceneStepIdx += 1;
+        this.renderStoryCutscene();
+      }
+    });
+    this.cutsceneLayer.querySelectorAll<HTMLButtonElement>('[data-cs-choice]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.csChoice);
+        const choice = step.choices?.[idx];
+        if (!choice) return;
+        audio.playSfx('emote', 0.8);
+        this.cutsceneReply = {
+          speaker: choice.replySpeaker,
+          face: choice.replyFace,
+          text: choice.replyText,
+        };
+        if (choice.memoryNote) this.cutsceneChoiceNote = choice.memoryNote;
+        this.renderStoryCutscene();
+      });
+    });
   }
 
   public showToast(msg: string) {
@@ -1303,6 +1513,9 @@ export class AppUI {
     if (modal !== 'festival') {
       this.stopFestivalGame();
     }
+    if (modal !== 'chicken_sumo') {
+      this.stopChickenSumo();
+    }
     this.activeModal = modal;
     this.swapFromSlot = null;
     this.selectedGrangeSlot = null;
@@ -1327,7 +1540,8 @@ export class AppUI {
   public updateClock(world: WorldState) {
     const clockEl = this.hudLayer.querySelector('#ov-hud-clock');
     if (clockEl) {
-      clockEl.textContent = `🕒 ${formatClock(world.minutes)}`;
+      const frozen = this.controller.isIndoorTimeFrozen();
+      clockEl.textContent = `${frozen ? '⏸️' : '🕒'} ${formatClock(world.minutes)}`;
     }
   }
 
@@ -1338,7 +1552,11 @@ export class AppUI {
     touchRoot.style.display = '';
     this.applyTouchLayout();
     this.renderHud();
-    if (this.activeModal && !(this.activeModal === 'festival' && this.festivalSession?.running)) {
+    if (
+      this.activeModal &&
+      !(this.activeModal === 'festival' && this.festivalSession?.running) &&
+      !(this.activeModal === 'chicken_sumo' && this.sumoSession?.running)
+    ) {
       this.renderModal();
     }
     if (this.dialogue) this.renderDialogue();
@@ -1386,9 +1604,9 @@ export class AppUI {
             <img class="pixel-img title-pet" src="${resolveIcon('assets/animals/cat_face.png')}" alt="" />
             <img class="pixel-img title-char c-right" src="${resolveIcon('assets/chars/Princess_face.png')}" alt="" />
           </div>
-          <div class="title-ribbon">✨ v6 • Grand Edition ✨</div>
+          <div class="title-ribbon">✨ v7 • Edisi Warisan &amp; Cerita Desa ✨</div>
           <h1 class="title-logo">🌸 Our Village</h1>
-          <p class="title-tagline">Hidup santai, berkebun, berlayar &amp; membangun kenangan berdua</p>
+          <p class="title-tagline">Kisah warisan Kakek, bertani, kurcaci kebun, kuda &amp; hidup hangat berdua</p>
         </div>
 
         <div class="title-menu-stack">
@@ -1796,6 +2014,13 @@ export class AppUI {
       (world.quests || []).filter((q) => canCompleteQuest(world, me, q)).length +
       (world.quests || []).filter((q) => q.status === 'available').length;
 
+    const storyStatus = evaluateStoryChapterStatus(world);
+    const storyNotif = storyStatus.readyToClaim ? 1 : 0;
+    const isIndoorFrozen = this.controller.isIndoorTimeFrozen();
+    const curFatigue = me.fatigue || 0;
+    const hasHorse = Boolean(world.horse?.owned);
+    const canRideNow = hasHorse && world.horse.isAdult && me.map !== 'house' && me.map !== 'mine' && me.map !== 'greenhouse';
+
     const mailCount = (world.mailGifts || []).filter((m) => !m.claimed).length;
     const letterCount = world.couple?.loveLetters?.length || 0;
     const coupleNotif = mailCount > 0 ? mailCount : letterCount;
@@ -1807,7 +2032,7 @@ export class AppUI {
           : letterCount > 0
             ? `<span class="badge-dot">${letterCount}</span>`
             : '';
-    const drawerNotif = this.chatUnread + coupleNotif;
+    const drawerNotif = this.chatUnread + coupleNotif + storyNotif;
 
     // Live Boss HP Bar in Gua Tambang (Floor 5 Raja Slime Kristal / Floor 10 Penjaga Api Purba)
     const activeBoss =
@@ -1889,9 +2114,20 @@ export class AppUI {
       ? `
         <div class="cozy-panel mobile-drawer pointer-auto">
           <div class="mobile-drawer-loc">
-            <span>📍 ${getMapTitle(me.map, world)}${buffTextParts.length > 0 ? ` • ${buffTextParts.join(' ')}` : ''}</span>
+            <span>📍 ${getMapTitle(me.map, world)}${isIndoorFrozen ? ' • ⏸️ Santai' : ''}${buffTextParts.length > 0 ? ` • ${buffTextParts.join(' ')}` : ''}</span>
             ${partner ? `<span class="mobile-drawer-sub">💕 ${this.escapeHtml(partner.name)} di ${getMapTitle(partner.map, world)}</span>` : ''}
           </div>
+          <button id="ov-btn-story-m" class="mobile-drawer-item">
+            <span>📖 Kisah Desa &amp; Rapor</span>
+            <span>${storyStatus.readyToClaim ? `<span class="badge-dot">!</span>` : `Bab ${storyStatus.chapter}`}</span>
+          </button>
+          ${
+            canRideNow
+              ? `<button id="ov-btn-horse-m" class="mobile-drawer-item">
+                   <span>🐎 ${me.ridingHorse ? 'Turun Kuda' : `Naiki ${this.escapeHtml(world.horse.name)}`}</span>
+                 </button>`
+              : ''
+          }
           <button id="ov-btn-chat-m" class="mobile-drawer-item">
             <span>💬 Obrolan Cepat</span>
             <span>${this.chatUnread > 0 ? `<span class="badge-dot">${this.chatUnread}</span>` : this.chatOpen ? '✔' : ''}</span>
@@ -1935,14 +2171,14 @@ export class AppUI {
           <span class="hud-divider hud-full"></span>
           <span class="hud-full">${getWeatherLabel(world.weather)}</span>
           <span class="hud-divider"></span>
-          <span id="ov-hud-clock">🕒 ${formatClock(world.minutes)}</span>
+          <span id="ov-hud-clock" title="${isIndoorFrozen ? 'Waktu Santai: jam berhenti saat di dalam rumah!' : 'Waktu Desa'}">${isIndoorFrozen ? '⏸️' : '🕒'} ${formatClock(world.minutes)}</span>
           <span class="hud-divider"></span>
           <span class="gold-text">💰 ${world.gold}g</span>
           <span class="hud-divider hud-map-sep"></span>
           <span class="hud-map-loc">📍 ${getMapTitle(me.map, world)}${buffIcons ? ` ${buffIcons}` : ''}</span>
           <span class="hud-divider hud-mobile-only"></span>
-          <span class="mini-gauge hud-mobile-only" title="Energi: ${me.energy}/${me.maxEnergy}">
-            <span>⚡</span><span class="mini-gauge-bar"><span class="mini-gauge-fill energy" style="width:${energyPct}%"></span></span><span class="mini-gauge-val">${me.energy}</span>
+          <span class="mini-gauge hud-mobile-only" title="Energi: ${me.energy}/${me.maxEnergy}${curFatigue > 0 ? ` • Lelah: ${curFatigue}%` : ''}">
+            <span>${curFatigue >= 60 ? '😓' : '⚡'}</span><span class="mini-gauge-bar"><span class="mini-gauge-fill energy" style="width:${energyPct}%"></span></span><span class="mini-gauge-val">${me.energy}</span>
           </span>
           ${
             showHp
@@ -1957,12 +2193,15 @@ export class AppUI {
 
         <div class="hud-actions hud-desktop-actions pointer-auto">
           ${partnerChip}
+          <button id="ov-btn-story" class="cozy-btn sm ${storyStatus.readyToClaim ? 'primary' : ''}" title="📖 Alur Cerita Utama, 4 Cahaya, Power Berry & Rapor Desa 0-100%">
+            📖 Kisah ${storyStatus.readyToClaim ? `<span class="badge-dot">!</span>` : ''}
+          </button>
           <button id="ov-btn-chat" class="cozy-btn sm" title="Obrolan Cepat & Balon Chat (T)">
             💬 ${this.chatUnread > 0 ? `<span class="badge-dot">${this.chatUnread}</span>` : ''}
           </button>
           <button id="ov-btn-map" class="cozy-btn sm" title="Peta Mini (N)">🗺️</button>
           <button id="ov-btn-couple" class="cozy-btn sm" title="Surat, Polaroid, Bingkisan Pos, Peliharaan & Gaya (L)">💕 Kita ${coupleBadge}</button>
-          <button id="ov-btn-craft" class="cozy-btn sm" title="Merakit Sprinkler, Sarang Lebah, Kopi, Bom & Peti (K)">🔨 Rakit</button>
+          <button id="ov-btn-craft" class="cozy-btn sm" title="Merakit Sprinkler, Sarang Lebah, Kopi, Mesin Benang & Peti (K)">🔨 Rakit</button>
           <button id="ov-btn-board" class="cozy-btn sm" title="Quest, Warga, Keahlian & Kalender (Q)">
             📋 Desa ${questNotifCount > 0 ? `<span class="badge-dot">${questNotifCount}</span>` : ''}
           </button>
@@ -1996,11 +2235,20 @@ export class AppUI {
                </div>`
             : ''
         }
-        <div class="gauge-col" title="Energi: ${me.energy}/${me.maxEnergy}">
+        <div class="gauge-col" title="Energi: ${me.energy}/${me.maxEnergy} (${world.powerBerries.length}/10 Power Berry)">
           <span>⚡</span>
           <div class="gauge-track"><div class="gauge-fill-energy" style="height:${energyPct}%"></div></div>
           <span>${me.energy}</span>
         </div>
+        ${
+          curFatigue > 0
+            ? `<div class="gauge-col" title="Kelelahan (Harvest Moon): ${curFatigue}% — Makan / ke Onsen agar segar!">
+                 <span>${curFatigue >= 70 ? '🥶' : '😓'}</span>
+                 <div class="gauge-track"><div class="gauge-fill-fatigue" style="height:${curFatigue}%"></div></div>
+                 <span>${curFatigue}</span>
+               </div>`
+            : ''
+        }
         <div class="gauge-col" title="Air Penyiram: ${me.waterLevel}/${me.maxWater}">
           <span>💧</span>
           <div class="gauge-track"><div class="gauge-fill-water" style="height:${waterPct}%"></div></div>
@@ -2026,6 +2274,11 @@ export class AppUI {
             <button class="emote-btn" data-paction="hug" title="Peluk Pasangan (+8⚡)">🤗</button>
             <button class="emote-btn" data-paction="highfive" title="Tos Semangat (+18% Lari)">🙌</button>
             <button class="emote-btn ${isHoldingHands ? 'active-pill' : ''}" data-paction="hold_hands" title="${isHoldingHands ? 'Lepas Gandengan' : 'Gandeng Tangan'}">🤝</button>
+            ${
+              canRideNow
+                ? `<button class="emote-btn ${me.ridingHorse ? 'active-pill' : ''}" id="ov-btn-horse-ride" title="${me.ridingHorse ? 'Turun dari Kuda' : `Panggil & Naiki ${this.escapeHtml(world.horse.name)} (+60% lari!)`}">🐎</button>`
+                : ''
+            }
             <button class="emote-btn" id="ov-btn-polaroid" title="Ambil Foto Polaroid Kenangan 📸">📸</button>
             ${partner ? `<button id="ov-btn-gift" class="emote-btn" style="width:auto;padding:0 7px;font-size:11px;font-weight:700;" title="Hadiahkan item yang dipegang (G)">💝 Beri</button>` : ''}
           </div>
@@ -2051,6 +2304,17 @@ export class AppUI {
       </div>
     `;
 
+    this.hudLayer.querySelector('#ov-btn-story')?.addEventListener('click', () => this.openModal('story'));
+    this.hudLayer.querySelector('#ov-btn-story-m')?.addEventListener('click', () => this.openModal('story'));
+    this.hudLayer.querySelector('#ov-btn-horse-ride')?.addEventListener('click', () => {
+      if (me.ridingHorse) this.controller.toggleRideHorse();
+      else this.controller.whistleHorse();
+    });
+    this.hudLayer.querySelector('#ov-btn-horse-m')?.addEventListener('click', () => {
+      this.mobileMenuOpen = false;
+      if (me.ridingHorse) this.controller.toggleRideHorse();
+      else this.controller.whistleHorse();
+    });
     this.hudLayer.querySelector('#ov-btn-chat')?.addEventListener('click', () => this.toggleChat());
     this.hudLayer.querySelector('#ov-btn-map')?.addEventListener('click', () => this.toggleMinimap());
     this.hudLayer.querySelector('#ov-btn-couple')?.addEventListener('click', () => this.openModal('couple'));
@@ -2266,6 +2530,16 @@ export class AppUI {
       this.renderIslandBoatModal(world, me);
     } else if (this.activeModal === 'house_decor') {
       this.renderHouseDecorModal(world, me);
+    } else if (this.activeModal === 'story') {
+      this.renderStoryModal(world);
+    } else if (this.activeModal === 'tv') {
+      this.renderTvModal(world);
+    } else if (this.activeModal === 'sprites') {
+      this.renderSpritesModal(world, me);
+    } else if (this.activeModal === 'goddess') {
+      this.renderGoddessModal(world, me);
+    } else if (this.activeModal === 'chicken_sumo') {
+      this.renderChickenSumoModal(world);
     } else if (this.activeModal === 'summary') {
       this.renderSummaryModal(world);
     } else if (this.activeModal === 'menu') {
@@ -2781,6 +3055,13 @@ export class AppUI {
   }
 
   private renderKitchenModal(me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
+    const world = this.controller.world;
+    const tvUnlocked = new Set(world?.tvUnlockedRecipes || []);
+    const tvRecipeIds = new Set(TV_COOKING_SHOWS.map((e) => e.recipeId));
+    const availableRecipes = COOKING_RECIPES.filter((r) => !tvRecipeIds.has(r.id) || tvUnlocked.has(r.id));
+    const lockedTvCount = TV_COOKING_SHOWS.filter((e) => !tvUnlocked.has(e.recipeId)).length;
+    const hasSeasoning = Boolean(world?.tvOwnedItems?.includes('tv_seasoning'));
+
     this.modalLayer.innerHTML = `
       <div class="modal-backdrop pointer-auto">
         <div class="cozy-panel modal-card">
@@ -2789,10 +3070,11 @@ export class AppUI {
             <button class="cozy-btn sm" id="ov-m-close">✕</button>
           </div>
           <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
-            Masak hasil panen & ikan segar menjadi hidangan hangat! Hidangan memulihkan energi lebih besar dan sangat disukai warga desa 💕
+            Masak hasil panen &amp; ikan segar menjadi hidangan hangat!${hasSeasoning ? ' <b style="color:#1b7a4a;">🧂 Set Bumbu TV Aktif (+25% ⚡/❤️)!</b>' : ''}
+            ${lockedTvCount > 0 ? ` <br/>📺 Tonton <b>Ch.2 Acara Masak TV</b> di rumah untuk membuka ${lockedTvCount} resep rahasia tambahan!` : ''}
           </div>
           <div class="modal-scroll">
-            ${this.renderRecipeCards(me, COOKING_RECIPES, 'data-cook', '🍳 Masak')}
+            ${this.renderRecipeCards(me, availableRecipes, 'data-cook', '🍳 Masak')}
           </div>
         </div>
       </div>
@@ -3592,26 +3874,96 @@ export class AppUI {
     });
   }
 
-  // ---------- v4 Pillar 1: Kandang Ternak & Mesin Artisan ----------
+  // ---------- v4 & v7: Kandang Ternak Klasik Harvest Moon (Kuda, Domba, Sikat, Lonceng, Inkubator & Adu Ayam!) ----------
   private renderBarnModal(world: WorldState) {
+    const me = this.controller.getLocalPlayer();
     const animals = world.animals || [];
     const full = animals.length >= MAX_ANIMALS;
+    const anyGrazing = animals.some((a) => a.grazingOutside);
+    const hungryCount = animals.filter((a) => !a.fedToday && !a.grazingOutside).length;
+    const fodderHave = me ? countItem(me, 'fodder') : 0;
+    const eggHave = me ? countItem(me, 'egg') : 0;
+    const hasChicken = animals.some((a) => a.kind === 'chicken');
+    const horse = world.horse;
+
+    const render5H = (h: number) => '❤️'.repeat(h) + '🤍'.repeat(Math.max(0, 5 - h));
 
     this.modalLayer.innerHTML = `
       <div class="modal-backdrop pointer-auto">
         <div class="cozy-panel modal-card">
           <div class="modal-header">
-            <h2>🐄 Kandang Ternak Kita</h2>
+            <h2>🐄 Kandang &amp; Peternakan Klasik</h2>
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="gold-text" style="font-weight:800;">💰 ${world.gold}g</span>
               <button class="cozy-btn sm" id="ov-m-close">✕</button>
             </div>
           </div>
           <div class="modal-scroll">
-            <div style="font-weight:800;font-size:13px;margin-bottom:6px;">🐾 Hewan di Padang Rumput (${animals.length}/${MAX_ANIMALS})</div>
+            <div class="hm-bar-strip">
+              <button class="cozy-btn sm ${hungryCount > 0 ? 'primary' : ''}" id="ov-barn-feed" ${animals.length === 0 ? 'disabled' : ''}>
+                🌾 Beri Pakan ${hungryCount > 0 ? `(${hungryCount})` : '✓'} · Jerami: ${fodderHave}
+              </button>
+              <button class="cozy-btn sm ${anyGrazing ? 'green' : ''}" id="ov-barn-bell" ${animals.length === 0 ? 'disabled' : ''}>
+                🔔 ${anyGrazing ? 'Masuk Kandang' : 'Lonceng Merumput'}
+              </button>
+              <button class="cozy-btn sm" id="ov-barn-sumo" ${hasChicken ? '' : 'disabled'} title="${hasChicken ? 'Ikut Mini-Game Adu Ayam untuk gelar Ayam Juara & Power Berry!' : 'Pelihara minimal 1 Ayam untuk ikut Adu Ayam!'}">
+                🐓 Adu Ayam ${world.chickenSumoWon ? '🏆' : ''}
+              </button>
+            </div>
+
+            <div class="hm-section-card">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <img class="pixel-img" style="width:36px;height:36px;" src="${resolveIcon('assets/animals/horse_face.png')}" alt="Kuda" />
+                <div style="flex:1;min-width:150px;">
+                  <div style="font-weight:800;font-size:13px;">
+                    🐎 ${horse?.owned ? `${this.escapeHtml(horse.name)} ${horse.isAdult ? '(Kuda Dewasa · +60% Lari!)' : `(Anak Kuda · ${horse.daysOld}/3h)`}` : `Adopsi Anak Kuda Pribadi (${HORSE_ADOPT_COST}g)`}
+                  </div>
+                  <div style="font-size:11px;color:var(--ink-muted);">
+                    ${
+                      horse?.owned
+                        ? `${render5H(horse.hearts)} ${horse.brushedToday ? '• ✨ Sudah disikat' : horse.isAdult ? '• Siap ditunggangi keliling desa!' : '• Sikat tiap hari agar makin cepat dewasa!'}`
+                        : 'Rawat & sikat Anak Kuda hingga dewasa, lalu tunggangi ngebut (+60%) keliling desa & panggil pakai Peluit Kuda!'
+                    }
+                  </div>
+                </div>
+                ${
+                  horse?.owned
+                    ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">
+                         <button class="cozy-btn sm" id="ov-horse-brush">🧴 Sikat</button>
+                         ${horse.isAdult ? `<button class="cozy-btn sm green" id="ov-horse-ride">${me?.ridingHorse ? '⬇️ Turun' : '🐎 Naiki'}</button>` : ''}
+                       </div>`
+                    : `<div style="display:flex;gap:5px;align-items:center;">
+                         <input id="ov-horse-name" class="cozy-input" style="width:96px;padding:4px 7px;font-size:11px;" maxlength="14" placeholder="Nama: Bayu" />
+                         <button class="cozy-btn sm primary" id="ov-horse-adopt" ${world.gold < HORSE_ADOPT_COST ? 'disabled' : ''}>Adopsi</button>
+                       </div>`
+                }
+              </div>
+            </div>
+
+            <div class="hm-section-card" style="background:#fffdf4;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <div style="font-weight:800;font-size:12px;">🥚 Inkubator Telur (Menetas Gratis 2 Hari!)</div>
+                  <div style="font-size:11px;color:var(--ink-muted);">
+                    ${
+                      world.incubator?.active
+                        ? `🐣 Sedang mengerami telur${world.incubator.chickName ? ` "${this.escapeHtml(world.incubator.chickName)}"` : ''} — menetas <b>${world.incubator.daysLeft} hari</b> lagi!`
+                        : `Masukkan 1× Telur Segar (punya: ${eggHave}) untuk menetaskan anak ayam baru tanpa biaya!`
+                    }
+                  </div>
+                </div>
+                ${
+                  world.incubator?.active
+                    ? `<span class="mini-pill amber">⏳ ${world.incubator.daysLeft}h</span>`
+                    : `<button class="cozy-btn sm green" id="ov-barn-incubate" ${full || eggHave <= 0 ? 'disabled' : ''}>🥚 Erami Telur</button>`
+                }
+              </div>
+            </div>
+
+            <div style="font-weight:800;font-size:13px;margin:10px 0 6px;">🐾 Hewan di Padang Rumput (${animals.length}/${MAX_ANIMALS})</div>
             ${
               animals.length === 0
-                ? `<p style="font-size:12px;color:var(--ink-muted);padding:6px 0 12px;">Belum ada hewan ternak. Adopsi Ayam, Sapi, atau Babi di bawah agar menghasilkan Telur, Susu & Truffle setiap pagi!</p>`
+                ? `<p style="font-size:12px;color:var(--ink-muted);padding:6px 0 12px;">Belum ada hewan ternak. Adopsi Ayam, Sapi, Domba, atau Babi di bawah!</p>`
                 : animals
                     .map((a) => {
                       const def = ANIMAL_BY_KIND[a.kind];
@@ -3620,23 +3972,30 @@ export class AppUI {
                         <div class="shop-row">
                           <img class="pixel-img" src="${resolveIcon(def.face)}" alt="${this.escapeHtml(a.name)}" />
                           <div class="shop-info">
-                            <div class="shop-name">${this.escapeHtml(a.name)} <span style="font-size:11px;color:var(--ink-muted);">(${def.name})</span></div>
+                            <div class="shop-name">
+                              ${a.isChampion ? '🏆 ' : ''}${this.escapeHtml(a.name)}
+                              <span style="font-size:11px;color:var(--ink-muted);">(${def.name}${a.isAdult === false ? ' · Anak 🐣' : ''})</span>
+                            </div>
                             <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;">
-                              <span class="mini-pill">${renderHearts(a.hearts)}</span>
-                              ${a.productReady ? `<span class="mini-pill green">✨ ${this.escapeHtml(prod?.name || 'Siap panen')}!</span>` : ''}
-                              ${a.pettedToday ? `<span class="mini-pill pink">✔ Dielus</span>` : ''}
+                              <span class="mini-pill">${render5H(a.hearts)}</span>
+                              ${a.productReady && a.isAdult !== false ? `<span class="mini-pill green">✨ ${this.escapeHtml(prod?.name || 'Siap panen')}!</span>` : ''}
+                              ${a.grazingOutside ? `<span class="mini-pill green">🌿 Merumput</span>` : a.fedToday !== false ? `<span class="mini-pill">🌾 Kenyang</span>` : `<span class="mini-pill amber">🍽️ Lapar</span>`}
+                              ${a.brushedToday ? `<span class="mini-pill pink">✨ Disikat</span>` : ''}
                             </div>
                           </div>
-                          <button class="cozy-btn sm ${a.productReady ? 'green' : ''}" data-pet-ani="${a.id}">
-                            ${a.productReady ? '🧺 Panen' : '💕 Elus'}
-                          </button>
+                          <div style="display:flex;gap:4px;">
+                            <button class="cozy-btn sm" data-brush-ani="${a.id}" title="Sikat bulu (+❤️)">🧴</button>
+                            <button class="cozy-btn sm ${a.productReady && a.isAdult !== false ? 'green' : ''}" data-pet-ani="${a.id}">
+                              ${a.productReady && a.isAdult !== false ? '🧺 Panen' : '💕 Elus'}
+                            </button>
+                          </div>
                         </div>`;
                     })
                     .join('')
             }
 
             <div style="font-weight:800;font-size:13px;margin:12px 0 6px;">🛒 Tambah Hewan Ternak Baru</div>
-            <input id="ov-ani-name" class="cozy-input" maxlength="14" placeholder="Nama hewan (opsional, mis. Ciko / Momo / Truf)" style="margin-bottom:8px;" />
+            <input id="ov-ani-name" class="cozy-input" maxlength="14" placeholder="Nama hewan (opsional, mis. Ciko / Momo / Woli)" style="margin-bottom:8px;" />
             ${ANIMAL_CATALOG.map(
               (a) => `
               <div class="shop-row">
@@ -3648,15 +4007,31 @@ export class AppUI {
                 <button class="cozy-btn sm primary" data-buy-ani="${a.kind}" ${full || world.gold < a.price ? 'disabled' : ''}>Adopsi</button>
               </div>`
             ).join('')}
-            <div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fff9eb;border:1px solid var(--wood-light);font-size:11px;color:var(--ink-muted);">
-              💡 <b>Tip:</b> Kamu juga bisa langsung klik / tekan <b>E</b> saat dekat hewan di padang rumput sebelah timur rumah! Rakit <b>Mesin Mayones, Keju & Selai</b> di menu 🔨 Rakit (K).
-            </div>
           </div>
         </div>
       </div>
     `;
 
     this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelector('#ov-barn-feed')?.addEventListener('click', () => this.controller.feedAllAnimals());
+    this.modalLayer.querySelector('#ov-barn-bell')?.addEventListener('click', () => this.controller.toggleGrazeBell());
+    this.modalLayer.querySelector('#ov-barn-sumo')?.addEventListener('click', () => this.openModal('chicken_sumo'));
+    this.modalLayer.querySelector('#ov-horse-adopt')?.addEventListener('click', () => {
+      const nIn = this.modalLayer.querySelector('#ov-horse-name') as HTMLInputElement | null;
+      this.controller.adoptHorse(nIn?.value || 'Bayu');
+    });
+    this.modalLayer.querySelector('#ov-horse-brush')?.addEventListener('click', () => this.controller.brushHorse());
+    this.modalLayer.querySelector('#ov-horse-ride')?.addEventListener('click', () => {
+      this.controller.toggleRideHorse();
+      this.openModal(null);
+    });
+    this.modalLayer.querySelector('#ov-barn-incubate')?.addEventListener('click', () => {
+      const nameIn = this.modalLayer.querySelector('#ov-ani-name') as HTMLInputElement | null;
+      this.controller.startIncubator(nameIn?.value || '');
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-brush-ani]').forEach((b) => {
+      b.addEventListener('click', () => this.controller.brushAnimal(b.dataset.brushAni!));
+    });
     this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-pet-ani]').forEach((b) => {
       b.addEventListener('click', () => this.controller.requestPetAnimal(b.dataset.petAni!));
     });
@@ -3673,7 +4048,7 @@ export class AppUI {
     const meta: Record<ArtisanKind, { title: string; desc: string; btn: string }> = {
       furnace: {
         title: '🔥 Tungku Peleburan',
-        desc: 'Lebur Bijih Tembaga, Besi, & Emas dari Gua Tambang menjadi Batangan logam untuk Upgrade Alat di Bengkel Kang Joko!',
+        desc: 'Lebur Bijih Tembaga, Besi, Emas, & Iridium dari Gua Tambang menjadi Batangan logam untuk Upgrade Alat di Bengkel Kang Joko!',
         btn: '🔥 Lebur',
       },
       mayo: {
@@ -3691,9 +4066,14 @@ export class AppUI {
         desc: 'Olah buah segar hasil kebun menjadi Selai Buah Kebun harum bernilai 240g!',
         btn: '⚙️ Olah',
       },
+      loom: {
+        title: '🧶 Mesin Benang Wol',
+        desc: 'Pintal Wol Domba Lembut menjadi Benang Wol Halus bernilai 340g khas Harvest Moon!',
+        btn: '🧶 Pintal',
+      },
       coffee_maker: {
         title: '☕ Mesin Seduh Kopi',
-        desc: 'Seduh 2× Biji Kopi Tropis menjadi Kopi Hangat (+28% kecepatan lari & +20⚡ energi)!',
+        desc: 'Seduh 2× Biji Kopi Tropis menjadi Kopi Hangat (+28% kecepatan lari & +30⚡ energi)!',
         btn: '☕ Seduh',
       },
     };
@@ -3721,28 +4101,31 @@ export class AppUI {
     });
   }
 
-  // ---------- v4 Pillar 2: Bengkel Kang Joko (Upgrade Alat, Rumah & Furnitur) ----------
+  // ---------- v4 & v7: Bengkel Kang Joko (Tool Mastery EXP + Tier 4 Mystrile + Rumah & Pedang) ----------
   private renderBlacksmithModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
     const tools: { id: UpgradeableToolId; perk: string }[] = [
-      { id: 'hoe', perk: 'Lv.1: 3 petak • Lv.2: 5 petak • Lv.3: 3×3 petak sekaligus!' },
-      { id: 'watering_can', perk: 'Siram 3/5/9 petak sekaligus + kapasitas air 30/45/60!' },
-      { id: 'pickaxe', perk: 'Hancurkan batu & bijih Gua Tambang 2×–4× lebih cepat!' },
-      { id: 'axe', perk: 'Tebang pohon & tunggul kebun 2×–4× lebih cepat!' },
+      { id: 'hoe', perk: 'Lv.1: 3 petak • Lv.2: 5 petak • Lv.3: 3×3 • Lv.4 💎 Mystrile: 3×5!' },
+      { id: 'watering_can', perk: 'Siram 3/5/9/15 petak sekaligus + kapasitas air 30/45/60/80!' },
+      { id: 'pickaxe', perk: 'Hancurkan batu & bijih Gua Tambang 2×–5× lebih cepat!' },
+      { id: 'axe', perk: 'Tebang pohon & kayu keras hutan 2×–5× lebih cepat!' },
     ];
 
     const renderToolsTab = () => `
       <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
-        Tingkatkan alatmu dengan Batangan Tembaga, Besi, & Emas hasil leburan dari <b>Gua Tambang</b>!
+        Tingkatkan alatmu hingga <b>Lv.4 💎 Mystrile</b>! Sering memakai alat mengisi <b>Tool Mastery EXP</b> — saat 100%, dapat <b>Diskon -20% emas</b>!
       </div>
       ${tools
         .map(({ id, perk }) => {
           const def = ITEM_BY_ID[id];
           const lv = me.toolLevels?.[id] || 0;
-          const isMax = lv >= 3;
+          const xp = Math.min(TOOL_MASTERY_MAX_XP, me.toolXp?.[id] || 0);
+          const masteryFull = xp >= TOOL_MASTERY_MAX_XP;
+          const isMax = lv >= 4;
           const next = !isMax ? TOOL_UPGRADE_COSTS[lv] : null;
+          const finalGold = next ? (masteryFull ? Math.round(next.gold * 0.8) : next.gold) : 0;
           const barDef = next ? ITEM_BY_ID[next.barId] : null;
           const haveBars = next ? countItem(me, next.barId) : 0;
-          const canBuy = Boolean(next && world.gold >= next.gold && haveBars >= next.barQty);
+          const canBuy = Boolean(next && world.gold >= finalGold && haveBars >= next.barQty);
           return `
             <div class="recipe-card ${canBuy ? 'ready' : ''}">
               <div class="recipe-head">
@@ -3753,10 +4136,18 @@ export class AppUI {
                     <span class="mini-pill ${lv > 0 ? 'amber' : ''}" style="margin-left:4px;">Lv.${lv} ${TOOL_TIER_NAMES[lv]}</span>
                   </div>
                   <div class="shop-desc">${perk}</div>
+                  ${
+                    !isMax
+                      ? `<div class="tool-xp-row">
+                           <span>Mastery ${xp}%${masteryFull ? ' · ✨ Diskon -20%!' : ''}</span>
+                           <div class="tool-xp-bar"><div class="tool-xp-fill" style="width:${xp}%"></div></div>
+                         </div>`
+                      : ''
+                  }
                 </div>
                 ${
                   isMax
-                    ? `<span class="mini-pill green">✨ Maks</span>`
+                    ? `<span class="mini-pill green">💎 Mystrile Maks</span>`
                     : `<button class="cozy-btn sm ${canBuy ? 'green' : ''}" data-upg-tool="${id}" ${canBuy ? '' : 'disabled'}>⚒️ Upgrade</button>`
                 }
               </div>
@@ -3767,7 +4158,7 @@ export class AppUI {
                         ${barDef ? `<img class="pixel-img" src="${resolveIcon(barDef.icon)}" alt="" />` : ''}
                         ${this.escapeHtml(barDef?.name || next.barId)} ${haveBars}/${next.barQty}
                       </span>
-                      <span class="ing-pill ${world.gold >= next.gold ? 'ok' : 'miss'}">💰 ${world.gold}/${next.gold}g</span>
+                      <span class="ing-pill ${world.gold >= finalGold ? 'ok' : 'miss'}">💰 ${world.gold}/${finalGold}g${masteryFull ? ' (-20%)' : ''}</span>
                       <span class="mini-pill">→ ${next.label}</span>
                     </div>`
                   : ''
@@ -5021,6 +5412,783 @@ export class AppUI {
         this.controller.requestPickupFurniture(b.dataset.pickFurn!);
       });
     });
+  }
+
+  // ---------- v7: 📖 Jurnal Kisah Desa, 4 Cahaya, Rapor Desa 0–100%, & 10 Power Berry ----------
+  private renderStoryModal(world: WorldState) {
+    const status = evaluateStoryChapterStatus(world);
+    const rating = computeFarmRating(world);
+    const lightsLit = new Set(world.story?.lightsLit || []);
+    const completed = new Set(world.story?.completedChapters || []);
+    const berriesFound = new Set(world.powerBerries || []);
+    const activeMeta = STORY_CHAPTERS.find((c) => c.chapter === status.chapter) || STORY_CHAPTERS[0];
+
+    const renderChapterTab = () => `
+      <div class="lights-panel">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+          <span style="font-weight:800;font-size:12.5px;">✨ Empat Cahaya Warisan Kakek</span>
+          <span class="mini-pill ${lightsLit.size >= 4 ? 'green' : 'amber'}">${lightsLit.size}/4 Menyala</span>
+        </div>
+        <div class="lights-grid">
+          ${VILLAGE_LIGHTS.map((l) => {
+            const on = lightsLit.has(l.id);
+            return `
+              <div class="light-orb ${on ? 'lit' : ''}" title="${this.escapeHtml(l.desc)}">
+                <div class="light-orb-icon">${l.icon}</div>
+                <div class="light-orb-name">${this.escapeHtml(l.name)}</div>
+                <div class="light-orb-state">${on ? '✨ Menyala' : `Bab ${l.chapter}`}</div>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>
+
+      ${
+        status.epilogueUnlocked
+          ? `<div class="wedding-banner" style="background:linear-gradient(135deg,#fff8db,#ffe4f1);border-color:#f59e0b;margin:10px 0;">
+               <div style="font-size:28px;">🎆🏮✨</div>
+               <div style="font-weight:900;font-size:14px;color:var(--wood-dark);">${this.escapeHtml(status.title)}</div>
+               <div style="font-size:12px;color:var(--ink-muted);margin-top:3px;">${this.escapeHtml(status.subtitle)}</div>
+               <div style="font-size:11.5px;color:#166534;font-weight:700;margin-top:5px;">
+                 Mode Bebas Abadi aktif — teruskan bertani, kumpulkan 10 Power Berry (${berriesFound.size}/10), &amp; kejar Rapor Desa 100%!
+               </div>
+             </div>`
+          : `<div class="hm-section-card story-active-card">
+               <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                 <div>
+                   <span class="mini-pill amber">Bab Aktif ${status.chapter}/5</span>
+                   <div style="font-weight:900;font-size:14.5px;margin-top:3px;">${activeMeta.icon} ${this.escapeHtml(status.title)}</div>
+                   <div style="font-size:11.5px;color:var(--ink-muted);">${this.escapeHtml(status.subtitle)}</div>
+                 </div>
+               </div>
+               <div class="story-obj-list">
+                 ${status.objectives
+                   .map(
+                     (o) => `
+                   <div class="story-obj-row ${o.done ? 'done' : ''}">
+                     <span>${o.done ? '✅' : '⬜'} ${this.escapeHtml(o.label)}</span>
+                     <span class="mini-pill ${o.done ? 'green' : ''}">${this.escapeHtml(o.progressText)}</span>
+                   </div>`
+                   )
+                   .join('')}
+               </div>
+               <div style="font-size:11px;color:var(--ink-muted);margin-top:7px;">
+                 🎁 <b>Hadiah Bab ${status.chapter}:</b> ${this.escapeHtml(activeMeta.rewardText)}
+               </div>
+               ${
+                 status.readyToClaim
+                   ? `<button id="ov-story-claim" class="cozy-btn primary" style="width:100%;margin-top:9px;">
+                        ${status.chapter === 5 ? '🎆 Nyalakan Mercusuar & Rayakan Malam Lentera!' : `✨ Tuntaskan Bab ${status.chapter} & Tonton Adegan!`}
+                      </button>`
+                   : `<div style="font-size:11px;color:var(--ink-muted);margin-top:7px;font-style:italic;">
+                        🌱 Selesaikan langkah di atas sesuai ritme santaimu — tidak ada batas waktu!
+                      </div>`
+               }
+             </div>`
+      }
+
+      ${
+        world.story?.choiceNotes?.length
+          ? `<div class="hm-section-card" style="background:#fff9f0;">
+               <div style="font-weight:800;font-size:12px;margin-bottom:4px;">💌 Catatan Janji &amp; Kenanganmu</div>
+               <div style="display:flex;flex-wrap:wrap;gap:4px;">
+                 ${world.story.choiceNotes.map((n) => `<span class="mini-pill pink">🌸 ${this.escapeHtml(n)}</span>`).join('')}
+               </div>
+             </div>`
+          : ''
+      }
+
+      <div style="font-weight:800;font-size:13px;margin:10px 0 6px;">🎬 Arsip Bab &amp; Putar Ulang Adegan</div>
+      <div class="story-archive-list">
+        <div class="shop-row">
+          <img class="pixel-img" src="${resolveIcon('assets/items/grandpa_letter.png')}" alt="Prolog" />
+          <div class="shop-info">
+            <div class="shop-name">📜 Prolog: Surat Wasiat Kakek</div>
+            <div class="shop-desc">Hari pertama tiba di Kebun Senja Our Village bersama Miko &amp; warga.</div>
+          </div>
+          <button class="cozy-btn sm" data-replay-cs="story_prolog">🎬 Putar</button>
+        </div>
+        ${STORY_CHAPTERS.map((ch) => {
+          const isDone = completed.has(ch.chapter);
+          const isCur = !status.epilogueUnlocked && status.chapter === ch.chapter;
+          return `
+            <div class="shop-row" style="${isDone ? 'border-color:var(--leaf);background:#f2fdf6;' : isCur ? 'border-color:#f59e0b;background:#fffbeb;' : 'opacity:0.74;'}">
+              <div style="font-size:22px;width:30px;text-align:center;">${ch.icon}</div>
+              <div class="shop-info">
+                <div class="shop-name">
+                  ${this.escapeHtml(ch.title)}
+                  ${isDone ? `<span class="mini-pill green" style="margin-left:4px;">✔ Selesai</span>` : isCur ? `<span class="mini-pill amber" style="margin-left:4px;">Aktif</span>` : `<span class="mini-pill" style="margin-left:4px;">🔒 Bab ${ch.chapter}</span>`}
+                </div>
+                <div class="shop-desc">${this.escapeHtml(ch.summary)}</div>
+              </div>
+              ${
+                isDone
+                  ? `<button class="cozy-btn sm" data-replay-cs="${ch.cutsceneId}">🎬 Putar</button>`
+                  : ''
+              }
+            </div>`;
+        }).join('')}
+      </div>
+    `;
+
+    const renderRatingTab = () => `
+      <div class="rating-hero">
+        <div class="rating-score-badge">${rating.totalPct}%</div>
+        <div style="flex:1;min-width:160px;">
+          <div style="font-size:11px;font-weight:800;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.4px;">Evaluasi Warisan Kakek</div>
+          <div style="font-size:15px;font-weight:900;color:var(--wood-dark);margin:2px 0;">${this.escapeHtml(rating.rankTitle)}</div>
+          <div class="skill-bar" style="margin-top:5px;"><div class="skill-bar-fill" style="width:${rating.totalPct}%"></div></div>
+        </div>
+      </div>
+      <div style="font-size:11.5px;color:var(--ink-muted);margin:8px 0;">
+        Terinspirasi dari Evaluasi Kakek di <i>Harvest Moon</i> — raih 100% dengan menuntaskan kisah, kebun, ternak, warga, museum, Power Berry, &amp; rumah tangga!
+      </div>
+      ${rating.categories
+        .map((cat) => {
+          const pct = Math.min(100, Math.round((cat.score / Math.max(1, cat.max)) * 100));
+          return `
+            <div class="skill-card" style="padding:8px 10px;">
+              <div class="skill-head">
+                <span style="font-weight:800;font-size:12.5px;">${this.escapeHtml(cat.label)}</span>
+                <span style="font-size:11.5px;font-weight:800;color:var(--wood-dark);">${cat.score} / ${cat.max} poin</span>
+              </div>
+              <div class="skill-bar" style="margin:4px 0;"><div class="skill-bar-fill" style="width:${pct}%"></div></div>
+              <div style="font-size:11px;color:var(--ink-muted);">${this.escapeHtml(cat.detail)}</div>
+            </div>`;
+        })
+        .join('')}
+    `;
+
+    const renderBerriesTab = () => `
+      <div class="hm-section-card" style="background:linear-gradient(135deg,#fff1f5,#fffbeb);border-color:#f472b6;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <img class="pixel-img" style="width:36px;height:36px;" src="${resolveIcon('assets/items/power_berry.png')}" alt="Power Berry" />
+          <div style="flex:1;">
+            <div style="font-weight:900;font-size:14px;">🍓 Koleksi Power Berry (${berriesFound.size}/10)</div>
+            <div style="font-size:11.5px;color:var(--ink-muted);">
+              Setiap Power Berry menaikkan <b>+15 Max Energi ⚡</b> secara permanen! Bonus saat ini: <b style="color:#15803d;">+${berriesFound.size * 15}⚡</b>
+            </div>
+          </div>
+        </div>
+      </div>
+      ${POWER_BERRIES.map((pb, idx) => {
+        const found = berriesFound.has(pb.id);
+        return `
+          <div class="shop-row" style="${found ? 'border-color:var(--leaf);background:#ecfdf5;' : ''}">
+            <img class="pixel-img" style="${found ? '' : 'filter:grayscale(1) opacity(0.45);'}" src="${resolveIcon('assets/items/power_berry.png')}" alt="" />
+            <div class="shop-info">
+              <div class="shop-name">#${idx + 1} ${this.escapeHtml(pb.name)} ${found ? `<span class="mini-pill green" style="margin-left:4px;">✔ Ditemukan</span>` : ''}</div>
+              <div class="shop-desc">${found ? '✨ Kekuatan permanen (+15 Max⚡) telah menyatu denganmu!' : `🔍 ${this.escapeHtml(pb.hint)}`}</div>
+            </div>
+          </div>`;
+      }).join('')}
+    `;
+
+    this.modalLayer.innerHTML = `
+      <div class="modal-backdrop pointer-auto">
+        <div class="cozy-panel modal-card">
+          <div class="modal-header">
+            <h2>📖 Jurnal Kisah Desa</h2>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="mini-pill amber">⭐ Rapor ${rating.totalPct}%</span>
+              <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            </div>
+          </div>
+          <div class="mode-tabs" style="margin-bottom:10px;">
+            <button class="mode-tab ${this.storyTab === 'chapter' ? 'active' : ''}" data-stab="chapter">📖 Alur Cerita</button>
+            <button class="mode-tab ${this.storyTab === 'rating' ? 'active' : ''}" data-stab="rating">📈 Rapor ${rating.totalPct}%</button>
+            <button class="mode-tab ${this.storyTab === 'berries' ? 'active' : ''}" data-stab="berries">🍓 Berry (${berriesFound.size}/10)</button>
+          </div>
+          <div class="modal-scroll">
+            ${
+              this.storyTab === 'chapter'
+                ? renderChapterTab()
+                : this.storyTab === 'rating'
+                  ? renderRatingTab()
+                  : renderBerriesTab()
+            }
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-stab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.storyTab = b.dataset.stab as 'chapter' | 'rating' | 'berries';
+        this.renderModal();
+      });
+    });
+    this.modalLayer.querySelector('#ov-story-claim')?.addEventListener('click', () => {
+      this.controller.completeStoryChapter(status.chapter);
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-replay-cs]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = b.dataset.replayCs!;
+        this.openStoryCutscene(id);
+      });
+    });
+  }
+
+  // ---------- v7: 📺 TV Rumah Interaktif (4 Saluran Klasik Harvest Moon) ----------
+  private renderTvModal(world: WorldState) {
+    const ownedTv = new Set(world.tvOwnedItems || []);
+    const pendingTv = new Set((world.tvPendingOrders || []).map((d) => d.itemId));
+    const unlockedRecipes = new Set(world.tvUnlockedRecipes || []);
+    const tomorrowW = world.tomorrowWeather || 'cerah';
+    const featuredTipIdx = (Math.max(1, world.day) - 1) % TV_SECRET_TIPS.length;
+
+    const tomorrowAdvice =
+      tomorrowW === 'hujan'
+        ? '🌧️ Besok turun hujan! Semua tanaman di Kebun Kita akan tersiram otomatis. Sebaiknya ternak tetap di dalam kandang ya!'
+        : tomorrowW === 'salju'
+          ? '❄️ Besok turun salju lembut! Cocok untuk memancing, menambang di Gua, atau menanam di Rumah Kaca & Pulau Kenangan.'
+          : '☀️ Besok cuaca cerah bersahabat! Cocok membunyikan 🔔 Lonceng Merumput agar ternak makan rumput segar gratis!';
+
+    const renderChannelBody = () => {
+      if (this.tvChannel === 1) {
+        return `
+          <div class="tv-screen">
+            <div class="tv-scanline" aria-hidden="true"></div>
+            <div class="tv-ch-badge">CH 1 • RAMALAN CUACA DESA</div>
+            <div class="tv-weather-hero">
+              <div style="font-size:44px;line-height:1;">${weatherEmoji(tomorrowW)}</div>
+              <div>
+                <div style="font-size:11px;opacity:0.85;">Prakiraan Cuaca Besok (Hari ${getCalendarDay(world.day + 1)})</div>
+                <div style="font-size:20px;font-weight:900;">${this.escapeHtml(getWeatherLabel(tomorrowW))}</div>
+                <div style="font-size:11px;opacity:0.9;">Hari Ini: ${weatherEmoji(world.weather)} ${this.escapeHtml(getWeatherLabel(world.weather))} • ${seasonEmoji(world.season)} ${this.escapeHtml(world.season)}</div>
+              </div>
+            </div>
+            <div class="tv-ticker">${tomorrowAdvice}</div>
+          </div>
+          <div style="font-size:11.5px;color:var(--ink-muted);margin-top:8px;text-align:center;">
+            ⏳ <b>Jam Desa Berhenti Santai</b> selama kamu berada di dalam Rumah Kita — bebas menonton TV, memasak, &amp; menata rumah!
+          </div>`;
+      }
+
+      if (this.tvChannel === 2) {
+        return `
+          <div class="tv-screen tv-screen-compact">
+            <div class="tv-ch-badge">CH 2 • DAPUR RAHASIA DESA (${unlockedRecipes.size}/${TV_COOKING_SHOWS.length} Resep)</div>
+            <div style="font-size:12px;">Tonton setiap episode untuk membuka resep spesial Harvest Moon di <b>🍳 Dapur Kita</b>!</div>
+          </div>
+          <div style="margin-top:8px;">
+            ${TV_COOKING_SHOWS.map((ep) => {
+              const unlocked = unlockedRecipes.has(ep.recipeId);
+              const rec = COOKING_RECIPES.find((r) => r.id === ep.recipeId);
+              const out = rec ? ITEM_BY_ID[rec.outputId] : null;
+              return `
+                <div class="recipe-card ${unlocked ? '' : 'ready'}" style="${unlocked ? 'background:#ecfdf5;border-color:var(--leaf);' : ''}">
+                  <div class="recipe-head">
+                    ${out ? `<img class="pixel-img" src="${resolveIcon(out.icon)}" alt="" />` : ''}
+                    <div class="shop-info">
+                      <div class="shop-name">${this.escapeHtml(ep.title)}</div>
+                      <div class="shop-desc">${this.escapeHtml(ep.hostText)}</div>
+                    </div>
+                    ${
+                      unlocked
+                        ? `<span class="mini-pill green">✔ Tercatat</span>`
+                        : `<button class="cozy-btn sm primary" data-tv-cook="${ep.recipeId}">📺 Catat Resep</button>`
+                    }
+                  </div>
+                  <div style="font-size:11px;color:var(--ink-muted);margin-top:4px;">💡 ${this.escapeHtml(ep.tip)}</div>
+                </div>`;
+            }).join('')}
+          </div>`;
+      }
+
+      if (this.tvChannel === 3) {
+        const feat = TV_SECRET_TIPS[featuredTipIdx];
+        return `
+          <div class="tv-screen tv-screen-compact">
+            <div class="tv-ch-badge">CH 3 • BINTANG TIPS &amp; RAHASIA DESA</div>
+            <div style="font-weight:800;font-size:13.5px;margin:4px 0 2px;">✨ Tayangan Hari Ini: ${this.escapeHtml(feat.title)}</div>
+            <div style="font-size:12px;line-height:1.45;">${this.escapeHtml(feat.text)}</div>
+          </div>
+          <div style="font-weight:800;font-size:12.5px;margin:10px 0 6px;">📚 Semua Arsip Rahasia Harvest Moon Our Village</div>
+          ${TV_SECRET_TIPS.map(
+            (t, idx) => `
+            <div class="hm-section-card" style="${idx === featuredTipIdx ? 'border-color:#f59e0b;background:#fffbeb;' : ''}">
+              <div style="font-weight:800;font-size:12.5px;">${this.escapeHtml(t.title)}</div>
+              <div style="font-size:11.5px;color:var(--ink-muted);margin-top:2px;">${this.escapeHtml(t.text)}</div>
+            </div>`
+          ).join('')}`;
+      }
+
+      return `
+        <div class="tv-screen tv-screen-compact">
+          <div class="tv-ch-badge">CH 4 • TV SHOPPING NETWORK (${ownedTv.size}/${TV_SHOP_CATALOG.length})</div>
+          <div style="font-size:12px;">Pesan perlengkapan eksklusif dari layar TV! Pesananmu akan <b>diantar kurir desa besok pagi</b> saat bangun tidur 📦✨</div>
+        </div>
+        <div style="margin-top:8px;">
+          ${TV_SHOP_CATALOG.map((it) => {
+            const isOwned = ownedTv.has(it.id);
+            const isPending = pendingTv.has(it.id);
+            const canBuy = !isOwned && !isPending && world.gold >= it.price;
+            return `
+              <div class="shop-row" style="${isOwned ? 'background:#ecfdf5;border-color:var(--leaf);' : isPending ? 'background:#fffbeb;border-color:#f59e0b;' : ''}">
+                <img class="pixel-img" src="${resolveIcon(it.icon)}" alt="${this.escapeHtml(it.name)}" />
+                <div class="shop-info">
+                  <div class="shop-name">
+                    ${this.escapeHtml(it.name)}
+                    <span class="mini-pill amber" style="margin-left:4px;">${this.escapeHtml(it.perkLabel)}</span>
+                  </div>
+                  <div class="shop-desc">${this.escapeHtml(it.desc)}</div>
+                </div>
+                ${
+                  isOwned
+                    ? `<span class="mini-pill green">✔ Dimiliki</span>`
+                    : isPending
+                      ? `<span class="mini-pill amber">📦 Besok Pagi</span>`
+                      : `<button class="cozy-btn sm ${canBuy ? 'primary' : ''}" data-tv-buy="${it.id}" ${canBuy ? '' : 'disabled'}>📞 ${it.price}g</button>`
+                }
+              </div>`;
+          }).join('')}
+        </div>`;
+    };
+
+    this.modalLayer.innerHTML = `
+      <div class="modal-backdrop pointer-auto">
+        <div class="cozy-panel modal-card">
+          <div class="modal-header">
+            <h2>📺 TV Rumah Kita</h2>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="gold-text" style="font-weight:800;">💰 ${world.gold}g</span>
+              <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            </div>
+          </div>
+          <div class="mode-tabs four" style="margin-bottom:10px;">
+            <button class="mode-tab ${this.tvChannel === 1 ? 'active' : ''}" data-tv-ch="1">⛅ Cuaca</button>
+            <button class="mode-tab ${this.tvChannel === 2 ? 'active' : ''}" data-tv-ch="2">🍳 Masak</button>
+            <button class="mode-tab ${this.tvChannel === 3 ? 'active' : ''}" data-tv-ch="3">💡 Rahasia</button>
+            <button class="mode-tab ${this.tvChannel === 4 ? 'active' : ''}" data-tv-ch="4">🛒 Belanja</button>
+          </div>
+          <div class="modal-scroll">
+            ${renderChannelBody()}
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-tv-ch]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.tvChannel = Number(b.dataset.tvCh) as 1 | 2 | 3 | 4;
+        audio.playSfx('slot', 0.6);
+        this.renderModal();
+      });
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-tv-cook]').forEach((b) => {
+      b.addEventListener('click', () => this.controller.watchTvRecipe(b.dataset.tvCook!));
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-tv-buy]').forEach((b) => {
+      b.addEventListener('click', () => this.controller.buyTvItem(b.dataset.tvBuy!));
+    });
+  }
+
+  // ---------- v7: 🧚 Pondok Kurcaci Kebun (3 Harvest Sprites AI Helpers) ----------
+  private renderSpritesModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
+    const giftable = me.inventory
+      .map((slot, idx) => ({ slot, idx, def: slot ? ITEM_BY_ID[slot.itemId] : null }))
+      .filter((x) => x.slot && x.def && x.def.category !== 'tool' && x.def.category !== 'weapon');
+
+    if (
+      this.selectedSpriteGiftSlot === null ||
+      !giftable.some((g) => g.idx === this.selectedSpriteGiftSlot)
+    ) {
+      this.selectedSpriteGiftSlot = giftable[0]?.idx ?? null;
+    }
+
+    const selectedGift = giftable.find((g) => g.idx === this.selectedSpriteGiftSlot) || null;
+    const render5Hearts = (h: number) => '❤️'.repeat(h) + '🤍'.repeat(Math.max(0, 5 - h));
+
+    this.modalLayer.innerHTML = `
+      <div class="modal-backdrop pointer-auto">
+        <div class="cozy-panel modal-card">
+          <div class="modal-header">
+            <h2>🧚 Pondok Kurcaci Kebun</h2>
+            <button class="cozy-btn sm" id="ov-m-close">✕</button>
+          </div>
+          <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">
+            Sahabat kecil warisan Kakek! Beri hadiah hingga <b>1❤️</b> agar mereka mau membantu pekerjaan Kebun setiap pagi (<b>3❤️</b> hadiah 🍓 Power Berry!). Semakin sering bekerja, Skill mereka naik hingga Lv.5!
+          </div>
+          <div class="modal-scroll">
+            <div class="hm-section-card" style="background:#fffdf4;">
+              <div style="font-weight:800;font-size:12px;margin-bottom:5px;">
+                🎁 Pilih Hadiah dari Tasmu ${selectedGift ? `(${this.escapeHtml(selectedGift.def!.name)} ×${selectedGift.slot!.qty})` : ''}
+              </div>
+              ${
+                giftable.length === 0
+                  ? `<div style="font-size:11px;color:var(--ink-muted);">Tasmu belum punya hadiah (panen, madu, kue, roti, beri, atau bunga).</div>`
+                  : `<div class="sprite-gift-strip">
+                      ${giftable
+                        .map(
+                          (g) => `
+                        <button class="sprite-gift-chip ${g.idx === this.selectedSpriteGiftSlot ? 'selected' : ''}" data-sg-slot="${g.idx}" title="${this.escapeHtml(g.def!.name)}">
+                          <img class="pixel-img" src="${resolveIcon(g.def!.icon)}" alt="" />
+                          <span>${this.escapeHtml(g.def!.name)}</span>
+                          <small>×${g.slot!.qty}</small>
+                        </button>`
+                        )
+                        .join('')}
+                     </div>`
+              }
+            </div>
+
+            ${HARVEST_SPRITES.map((spDef) => {
+              const st = world.sprites?.[spDef.id] || { id: spDef.id, points: 0, giftedToday: false, contractDays: 0, skillLevel: 1, skillXp: 0 };
+              const hearts = getSpriteHearts(world, spDef.id);
+              const canHire = hearts >= 1;
+              const isLoved = selectedGift ? spDef.loves.includes(selectedGift.slot!.itemId) : false;
+              const favNames = spDef.loves
+                .slice(0, 3)
+                .map((id) => ITEM_BY_ID[id]?.name || id)
+                .join(', ');
+              return `
+                <div class="villager-card" style="border-left:4px solid ${spDef.color};">
+                  <img class="pixel-img villager-face" src="${resolveIcon(spDef.face)}" alt="${this.escapeHtml(spDef.name)}" />
+                  <div class="villager-info">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                      <span style="font-weight:900;font-size:13.5px;">${this.escapeHtml(spDef.name)}</span>
+                      <span style="font-size:11px;" title="${st.points}/250 poin">${render5Hearts(hearts)}</span>
+                    </div>
+                    <div style="font-size:11.5px;font-weight:700;color:var(--wood-dark);margin:2px 0;">${this.escapeHtml(spDef.jobLabel)}</div>
+                    <div style="font-size:11px;color:var(--ink-muted);margin-bottom:5px;">${this.escapeHtml(spDef.bio)}</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;">
+                      <span class="mini-pill amber">⭐ Skill Lv.${st.skillLevel}/5</span>
+                      <span class="mini-pill ${st.contractDays > 0 ? 'green' : ''}">${st.contractDays > 0 ? `✨ Bertugas ${st.contractDays} hari` : '🏡 Sedang Santai'}</span>
+                      <span class="mini-pill ${st.giftedToday ? 'green' : ''}">${st.giftedToday ? '✔ Sudah diberi hadiah' : `💕 Suka: ${this.escapeHtml(favNames)}`}</span>
+                    </div>
+                    <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                      <button class="cozy-btn sm ${isLoved ? 'primary' : ''}" data-sp-gift="${spDef.id}" ${st.giftedToday || !selectedGift ? 'disabled' : ''}>
+                        🎁 ${isLoved ? 'Beri Favorit 💕' : 'Beri Hadiah'}
+                      </button>
+                      <button class="cozy-btn sm green" data-sp-hire="${spDef.id}" data-sp-days="3" ${canHire ? '' : 'disabled'}>🤝 Ajak 3 Hari</button>
+                      <button class="cozy-btn sm green" data-sp-hire="${spDef.id}" data-sp-days="7" ${canHire ? '' : 'disabled'}>🤝 Ajak 7 Hari</button>
+                    </div>
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-sg-slot]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.selectedSpriteGiftSlot = Number(b.dataset.sgSlot);
+        audio.playSfx('slot', 0.45);
+        this.renderModal();
+      });
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-sp-gift]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (this.selectedSpriteGiftSlot === null) return;
+        this.controller.giftSprite(b.dataset.spGift as SpriteId, this.selectedSpriteGiftSlot);
+      });
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-sp-hire]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.controller.hireSprite(b.dataset.spHire as SpriteId, Number(b.dataset.spDays) as 3 | 7);
+      });
+    });
+  }
+
+  // ---------- v7: ✨ Kolam & Altar Dewi Panen (Harvest Goddess Offerings) ----------
+  private renderGoddessModal(world: WorldState, me: NonNullable<ReturnType<GameController['getLocalPlayer']>>) {
+    const count = world.goddessOfferings || 0;
+    const offeredToday = Boolean(world.goddessOfferedToday);
+    const hasPb = (world.powerBerries || []).includes('pb_goddess');
+    const hasCrystal = Boolean(world.story?.foundLanternCrystal);
+
+    const offerable = me.inventory
+      .map((slot, idx) => ({ slot, idx, def: slot ? ITEM_BY_ID[slot.itemId] : null }))
+      .filter(
+        (x) =>
+          x.slot &&
+          x.def &&
+          ['crop', 'food', 'fish', 'resource'].includes(x.def.category) &&
+          x.def.sellPrice > 0
+      );
+
+    this.modalLayer.innerHTML = `
+      <div class="modal-backdrop pointer-auto">
+        <div class="cozy-panel modal-card">
+          <div class="modal-header">
+            <h2>✨ Altar Dewi Panen</h2>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="mini-pill blue">✨ ${count}× Persembahan</span>
+              <button class="cozy-btn sm" id="ov-m-close">✕</button>
+            </div>
+          </div>
+          <div class="modal-scroll">
+            <div class="goddess-banner">
+              <img class="pixel-img goddess-face" src="${resolveIcon('assets/chars/Spirit_face.png')}" alt="Dewi Panen" />
+              <div style="flex:1;min-width:160px;">
+                <div style="font-weight:900;font-size:14px;color:#0f5132;">Ta-daaa~! Aku Dewi Panen Our Village ✨</div>
+                <div style="font-size:11.5px;color:#1e3a2f;margin-top:2px;">
+                  Persembahkan hasil panen, bunga, madu, atau ikan segar setiap hari — energimu akan pulih 100%, semua kelelahan hilang, dan hadiah langka menantimu!
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">
+                  <span class="mini-pill ${hasPb ? 'green' : 'amber'}">🍓 3×: Power Berry (${hasPb ? '✔' : `${Math.min(3, count)}/3`})</span>
+                  <span class="mini-pill ${hasCrystal ? 'green' : 'blue'}">💎 5×: Kristal Lentera (${hasCrystal ? '✔' : `${Math.min(5, count)}/5`})</span>
+                  <span class="mini-pill">🌱 Tiap 2×: +2 Benih Bonus</span>
+                </div>
+              </div>
+            </div>
+
+            ${
+              offeredToday
+                ? `<div class="hm-section-card" style="text-align:center;background:#ecfdf5;border-color:var(--leaf);margin-top:10px;">
+                     <b>✨ Dewi Panen sudah menerima persembahanmu hari ini!</b><br/>
+                     <span style="font-size:11.5px;color:var(--ink-muted);">Datang lagi besok untuk mempersembahkan hasil kebun terbaikmu ya~ 🌸</span>
+                   </div>`
+                : `<div style="font-weight:800;font-size:12.5px;margin:10px 0 6px;">🎁 Pilih Persembahan dari Tasmu (1× / hari)</div>
+                   ${
+                     offerable.length === 0
+                       ? `<p style="font-size:12px;color:var(--ink-muted);text-align:center;padding:14px 0;">Bawa hasil panen, bunga, madu, makanan, kayu, atau ikan di tasmu untuk dipersembahkan ke Dewi Panen ✨</p>`
+                       : offerable
+                           .map(
+                             ({ slot, idx, def }) => `
+                         <div class="shop-row">
+                           <img class="pixel-img" src="${resolveIcon(def!.icon)}" alt="${this.escapeHtml(def!.name)}" />
+                           <div class="shop-info">
+                             <div class="shop-name">${this.escapeHtml(def!.name)}${getQualityLabel(slot!.quality)} ×${slot!.qty}</div>
+                             <div class="shop-desc">Pulihkan ⚡ Energi penuh + 0 Kelelahan (+1 progres Dewi Panen)</div>
+                           </div>
+                           <button class="cozy-btn sm green" data-god-offer="${idx}">✨ Persembahkan</button>
+                         </div>`
+                           )
+                           .join('')
+                   }`
+            }
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => this.openModal(null));
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-god-offer]').forEach((b) => {
+      b.addEventListener('click', () => this.controller.offerGoddess(Number(b.dataset.godOffer)));
+    });
+  }
+
+  // ---------- v7: 🐓 Mini-Game Festival Adu Ayam (Chicken Sumo Classic Harvest Moon) ----------
+  private renderChickenSumoModal(world: WorldState) {
+    const chickens = (world.animals || []).filter((a) => a.kind === 'chicken');
+    if (!this.selectedSumoChickenId || !chickens.some((c) => c.id === this.selectedSumoChickenId)) {
+      this.selectedSumoChickenId = chickens[0]?.id || null;
+    }
+    const chosen = chickens.find((c) => c.id === this.selectedSumoChickenId) || chickens[0] || null;
+    const s = this.sumoSession;
+
+    let bodyHtml = '';
+    if (!chosen) {
+      bodyHtml = `
+        <div style="text-align:center;padding:18px 8px;">
+          <div style="font-size:40px;">🐣</div>
+          <div style="font-weight:800;font-size:14px;margin:6px 0;">Kamu belum punya Ayam di Kandang!</div>
+          <div style="font-size:12px;color:var(--ink-muted);margin-bottom:12px;">Adopsi minimal 1 Ayam Kampung di Kandang Ternak untuk ikut Festival Adu Ayam (Chicken Sumo)!</div>
+          <button id="ov-sumo-back" class="cozy-btn primary">← Kembali ke Kandang</button>
+        </div>`;
+    } else if (!s) {
+      bodyHtml = `
+        <div class="hm-section-card" style="text-align:center;background:linear-gradient(135deg,#fffbeb,#ffedd5);border-color:#f59e0b;">
+          <div style="font-size:34px;margin-bottom:2px;">🐓 ⚔️ 🐓</div>
+          <div style="font-weight:900;font-size:15px;">Arena Sumo Ayam Klasik Our Village!</div>
+          <div style="font-size:12px;color:var(--ink-muted);margin-top:4px;">
+            Tap tombol <b>📣 SEMANGATI!</b> (atau tekan <b>Spasi</b>) secepat mungkin untuk mendorong <b>Jagoan Pak Budi</b> keluar garis!
+            Ayam dengan <b>❤️ lebih banyak</b> punya dorongan lebih kuat!
+          </div>
+          <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:5px;margin-top:8px;">
+            <span class="mini-pill amber">🏆 Gelar Ayam Juara (Telur 🌟 Emas!)</span>
+            <span class="mini-pill green">💰 +300g</span>
+            <span class="mini-pill pink">🍓 Power Berry Juara</span>
+          </div>
+        </div>
+        <div style="font-weight:800;font-size:12.5px;margin:10px 0 6px;">Pilih Ayam Jagoanmu:</div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
+          ${chickens
+            .map(
+              (c) => `
+            <button class="shop-row sumo-pick-btn ${c.id === chosen.id ? 'selected' : ''}" data-sumo-pick="${c.id}" style="width:100%;text-align:left;cursor:pointer;">
+              <img class="pixel-img" src="${resolveIcon('assets/animals/chicken_face.png')}" alt="" />
+              <div class="shop-info">
+                <div class="shop-name">${c.isChampion ? '🏆 ' : ''}${this.escapeHtml(c.name)}</div>
+                <div class="shop-desc">${'❤️'.repeat(c.hearts)}${'🤍'.repeat(Math.max(0, 5 - c.hearts))} • Tenaga Dorong +${Math.round(9 + c.hearts * 1.4)}</div>
+              </div>
+              <span class="mini-pill ${c.id === chosen.id ? 'green' : ''}">${c.id === chosen.id ? '✔ Dipilih' : 'Pilih'}</span>
+            </button>`
+            )
+            .join('')}
+        </div>
+        <button id="ov-sumo-start" class="cozy-btn primary" style="width:100%;font-size:14px;">🐓 Mulai Pertandingan Sumo!</button>
+      `;
+    } else if (s.running) {
+      const pct = Math.max(0, Math.min(100, Math.round((s.pos + 100) / 2)));
+      bodyHtml = `
+        <div class="sumo-ring">
+          <div class="sumo-zone-label left">⚠️ KALAH</div>
+          <div class="sumo-zone-label right">🏆 MENANG!</div>
+          <div class="sumo-center-line"></div>
+          <div class="sumo-fighters" id="ov-sumo-fighters" style="left:${pct}%;">
+            <div class="sumo-bird player" title="${this.escapeHtml(s.chickenName)}">
+              <img class="pixel-img" src="${resolveIcon('assets/animals/chicken_face.png')}" alt="" />
+              <span>${this.escapeHtml(s.chickenName)}</span>
+            </div>
+            <div class="sumo-vs">💥</div>
+            <div class="sumo-bird rival" title="Jagoan Pak Budi">
+              <img class="pixel-img" src="${resolveIcon('assets/animals/chicken_face.png')}" alt="" style="transform:scaleX(-1);filter:hue-rotate(-30deg) saturate(1.4);" />
+              <span>Rival</span>
+            </div>
+          </div>
+        </div>
+        <div class="sumo-gauge">
+          <div class="sumo-gauge-fill" id="ov-sumo-bar" style="width:${pct}%;"></div>
+        </div>
+        <div style="text-align:center;font-size:12px;font-weight:800;color:var(--wood-dark);margin:6px 0;" id="ov-sumo-status">
+          Dorong lawan ke kanan! Tap cepat atau tekan SPASI!
+        </div>
+        <button id="ov-sumo-cheer" class="cozy-btn primary sumo-cheer-btn" style="width:100%;">
+          📣 SEMANGATI ${this.escapeHtml(s.chickenName.toUpperCase())}! (TAP / SPASI)
+        </button>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="wedding-banner" style="background:${s.won ? 'linear-gradient(135deg,#fff8db,#dcfce7)' : 'linear-gradient(135deg,#fff1f2,#fef3c7)'};border-color:${s.won ? '#16a34a' : '#f59e0b'};text-align:center;">
+          <div style="font-size:44px;">${s.won ? '🏆🐓✨' : '🐓💦'}</div>
+          <div style="font-weight:900;font-size:16px;margin:4px 0;">
+            ${s.won ? `SELAMAT! ${this.escapeHtml(s.chickenName)} MENJADI JUARA!` : `${this.escapeHtml(s.chickenName)} Terdorong Keluar Arena!`}
+          </div>
+          <div style="font-size:12px;color:var(--ink-muted);">
+            ${
+              s.won
+                ? `🎉 ${this.escapeHtml(s.chickenName)} kini bergelar 🏆 Ayam Juara (rutin bertelur 🌟 Emas), hadiah +300g & Power Berry telah diterima!`
+                : 'Jangan menyerah! Elus & sikat ayammu biar hatinya penuh ❤️, lalu coba tap lebih cepat!'
+            }
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px;">
+          <button id="ov-sumo-retry" class="cozy-btn green" style="flex:1;">🔄 Main Lagi</button>
+          <button id="ov-sumo-back" class="cozy-btn primary" style="flex:1;">🐄 Kembali ke Kandang</button>
+        </div>
+      `;
+    }
+
+    this.modalLayer.innerHTML = `
+      <div class="modal-backdrop pointer-auto">
+        <div class="cozy-panel modal-card">
+          <div class="modal-header">
+            <h2>🐓 Festival Adu Ayam (Chicken Sumo)</h2>
+            <button class="cozy-btn sm" id="ov-m-close">✕</button>
+          </div>
+          <div class="modal-scroll">
+            ${bodyHtml}
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.modalLayer.querySelector('#ov-m-close')?.addEventListener('click', () => {
+      this.stopChickenSumo();
+      this.openModal(null);
+    });
+    this.modalLayer.querySelector('#ov-sumo-back')?.addEventListener('click', () => {
+      this.stopChickenSumo();
+      this.openModal('barn');
+    });
+    this.modalLayer.querySelectorAll<HTMLButtonElement>('[data-sumo-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.selectedSumoChickenId = b.dataset.sumoPick!;
+        audio.playSfx('slot', 0.5);
+        this.renderModal();
+      });
+    });
+    this.modalLayer.querySelector('#ov-sumo-start')?.addEventListener('click', () => {
+      if (!chosen) return;
+      this.startChickenSumo(chosen.id, chosen.name, chosen.hearts);
+    });
+    this.modalLayer.querySelector('#ov-sumo-retry')?.addEventListener('click', () => {
+      this.stopChickenSumo();
+      this.renderModal();
+    });
+    this.modalLayer.querySelector('#ov-sumo-cheer')?.addEventListener('click', () => {
+      this.cheerChickenSumo();
+    });
+  }
+
+  private startChickenSumo(animalId: string, chickenName: string, hearts: number) {
+    this.stopChickenSumo();
+    const session = {
+      running: true,
+      finished: false,
+      won: false,
+      pos: 0,
+      timer: null as number | null,
+      animalId,
+      chickenName,
+      hearts,
+    };
+    this.sumoSession = session;
+    audio.playSfx('emote', 0.8);
+    if (this.controller.world) this.renderChickenSumoModal(this.controller.world);
+
+    session.timer = window.setInterval(() => {
+      if (this.sumoSession !== session || !session.running) return;
+      const rivalPush = Math.max(1.0, 2.3 - session.hearts * 0.16 + Math.random() * 1.1);
+      session.pos = Math.max(-100, session.pos - rivalPush);
+      this.updateChickenSumoDom();
+      if (session.pos <= -100) {
+        if (session.timer !== null) clearInterval(session.timer);
+        session.timer = null;
+        session.running = false;
+        session.finished = true;
+        session.won = false;
+        audio.playSfx('ui_no');
+        if (this.controller.world && this.activeModal === 'chicken_sumo') {
+          this.renderChickenSumoModal(this.controller.world);
+        }
+      }
+    }, 140);
+  }
+
+  private cheerChickenSumo() {
+    const s = this.sumoSession;
+    if (!s || !s.running) return;
+    const push = 9.5 + s.hearts * 1.4;
+    s.pos = Math.min(100, s.pos + push);
+    audio.playSfx('slot', 0.65);
+    this.updateChickenSumoDom();
+    if (s.pos >= 100) {
+      if (s.timer !== null) clearInterval(s.timer);
+      s.timer = null;
+      s.running = false;
+      s.finished = true;
+      s.won = true;
+      this.controller.winChickenSumo(s.animalId);
+      if (this.controller.world && this.activeModal === 'chicken_sumo') {
+        this.renderChickenSumoModal(this.controller.world);
+      }
+    }
+  }
+
+  private updateChickenSumoDom() {
+    const s = this.sumoSession;
+    if (!s) return;
+    const pct = Math.max(0, Math.min(100, Math.round((s.pos + 100) / 2)));
+    const fighters = this.modalLayer.querySelector('#ov-sumo-fighters') as HTMLElement | null;
+    if (fighters) fighters.style.left = `${pct}%`;
+    const bar = this.modalLayer.querySelector('#ov-sumo-bar') as HTMLElement | null;
+    if (bar) bar.style.width = `${pct}%`;
+    const st = this.modalLayer.querySelector('#ov-sumo-status');
+    if (st) {
+      st.textContent =
+        s.pos > 55
+          ? '🔥 Sedikit lagi menang! Terus dorong!'
+          : s.pos < -45
+            ? '⚠️ Hati-hati terdorong! Tap lebih cepat!'
+            : '💥 Pertarungan sengit! Tap cepat atau tekan SPASI!';
+    }
   }
 
   private escapeHtml(s: string): string {

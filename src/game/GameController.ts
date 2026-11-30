@@ -18,16 +18,22 @@ import type {
   PetKind,
   PlayerProfile,
   PolaroidPhoto,
+  SpriteId,
   UpgradeableToolId,
   WorldState,
 } from './types';
 import {
   acceptQuest,
   addPolaroidPhoto,
+  adoptHorse,
   adoptSecondPet,
   attackMineMonsters,
+  boilSpaEggAtOnsen,
+  brushAnimal,
+  brushHorse,
   buyAnimal,
   buyFromShop,
+  buyTvShopItem,
   catchFish,
   celebrateWedding,
   changeMineFloor,
@@ -41,6 +47,7 @@ import {
   clearDaySummary,
   completeFestival,
   completeQuest,
+  completeStoryChapter,
   contributeBundle,
   cookRecipe,
   craftRecipe,
@@ -55,12 +62,17 @@ import {
   eatSlot,
   ensurePlayerInWorld,
   equipRing,
+  feedAllAnimals,
+  giftHarvestSprite,
   giftItemToNpc,
   giftItemToPartner,
   healInOnsen,
+  hireHarvestSprite,
   interactAt,
   loadWorldFromSlot,
+  markStoryCutsceneSeen,
   migrateWorldState,
+  offerToHarvestGoddess,
   openMineChest,
   performPartnerAction,
   petAnimal,
@@ -68,6 +80,7 @@ import {
   pickupHouseFurniture,
   processArtisan,
   quickStackToChest,
+  recordMapVisit,
   repairIslandBoat,
   saveWorldToSlot,
   sellToShop,
@@ -76,9 +89,12 @@ import {
   setHouseStyle,
   shipItem,
   sortPlayerOrChest,
+  startIncubator,
   talkToNpc,
   tickWorldClock,
+  toggleGrazeBell,
   togglePetFollow,
+  toggleRideHorse,
   toggleSleep,
   unequipRing,
   unlockForestManual,
@@ -87,11 +103,14 @@ import {
   useActiveItemAt,
   useBombInMine,
   useChargedToolAt,
+  watchTvCookingShow,
+  whistleHorse,
+  winChickenSumo,
 } from './worldLogic';
 
 export interface ModalOpenOptions {
   chestKey?: string;
-  artisanKind?: 'furnace' | 'mayo' | 'cheese' | 'jam' | 'coffee_maker';
+  artisanKind?: 'furnace' | 'mayo' | 'cheese' | 'jam' | 'coffee_maker' | 'loom';
 }
 
 export interface UIHooks {
@@ -107,6 +126,7 @@ export interface UIHooks {
   onEffect: (effect: NonNullable<ActionResult['effect']>) => void;
   onSwing: (playerId: string, itemId: string, dir: Direction, tx: number, ty: number) => void;
   onTransition?: (label: string) => void;
+  onStoryCutscene?: (cutsceneId: string) => void;
 }
 
 export class GameController {
@@ -240,6 +260,13 @@ export class GameController {
     this.syncMusic();
     this.hooks.onNetStatus('Mode Sendiri', false, '');
     this.notifyWorld();
+    if (!loadSaved && this.world && !this.world.story.prologSeen) {
+      setTimeout(() => {
+        if (this.active && this.world && !this.world.story.prologSeen) {
+          this.hooks.onStoryCutscene?.('story_prolog');
+        }
+      }, 360);
+    }
   }
 
   public async startHost(
@@ -334,12 +361,22 @@ export class GameController {
     audio.setMapMusic(map, this.world.weather, this.world.season, this.world.minutes);
   }
 
+  public isIndoorTimeFrozen(): boolean {
+    if (!this.world) return false;
+    const players = Object.values(this.world.players || {});
+    if (players.length === 0) return false;
+    return players.every((p) => p.map === 'house' || p.map === 'greenhouse');
+  }
+
   public tick(deltaMs: number) {
     if (!this.active || !this.world) return;
 
     // Host advances in-game clock: 10 in-game minutes every 7 real seconds (~1.43 min/s)
-    // Pause clock in solo mode while a modal is open; in co-op keep flowing smoothly unless daySummary is shown
-    const pauseClock = Boolean(this.world.daySummary) || (this.net.role === 'solo' && this.isPausedModal);
+    // Harvest Moon Indoor Time Freeze: pause clock peacefully when all players are inside House or Greenhouse!
+    const pauseClock =
+      Boolean(this.world.daySummary) ||
+      this.isIndoorTimeFrozen() ||
+      (this.net.role === 'solo' && this.isPausedModal);
     if (this.isHostAuthority() && !pauseClock) {
       this.clockAccumulator += (deltaMs / 1000) * (10 / 7);
       if (this.clockAccumulator >= 1) {
@@ -376,6 +413,13 @@ export class GameController {
     p.moving = moving;
 
     if (mapChanged) {
+      if ((map === 'house' || map === 'mine' || map === 'greenhouse') && p.ridingHorse) {
+        p.ridingHorse = false;
+      }
+      if (this.isHostAuthority() && recordMapVisit(this.world, map)) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+      }
       this.syncMusic();
       if (map === 'farm' && this.world.weather === 'cerah' && this.world.minutes < 720) {
         audio.playSfx('bird', 0.45);
@@ -1363,11 +1407,270 @@ export class GameController {
     }
   }
 
+  // ---------- v7 Harvest Heritage: TV, Sprites, Goddess, Horse, Husbandry, Chicken Sumo, & Story ----------
+  public watchTvRecipe(recipeId: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = watchTvCookingShow(this.world, this.localPlayerId, recipeId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'watch_tv_recipe', playerId: this.localPlayerId, recipeId });
+    }
+  }
+
+  public buyTvItem(tvItemId: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = buyTvShopItem(this.world, this.localPlayerId, tvItemId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'buy_tv_shop', playerId: this.localPlayerId, tvItemId });
+    }
+  }
+
+  public giftSprite(spriteId: SpriteId, slotIndex: number) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = giftHarvestSprite(this.world, this.localPlayerId, spriteId, slotIndex);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'gift_sprite', playerId: this.localPlayerId, spriteId, slotIndex });
+    }
+  }
+
+  public hireSprite(spriteId: SpriteId, days: 3 | 7) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = hireHarvestSprite(this.world, this.localPlayerId, spriteId, days);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'hire_sprite', playerId: this.localPlayerId, spriteId, days });
+    }
+  }
+
+  public offerGoddess(slotIndex: number) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = offerToHarvestGoddess(this.world, this.localPlayerId, slotIndex);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'offer_goddess', playerId: this.localPlayerId, slotIndex });
+    }
+  }
+
+  public boilSpaEgg() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = boilSpaEggAtOnsen(this.world, this.localPlayerId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'boil_spa_egg', playerId: this.localPlayerId });
+    }
+  }
+
+  public adoptHorse(name: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = adoptHorse(this.world, this.localPlayerId, name);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'adopt_horse', playerId: this.localPlayerId, name });
+    }
+  }
+
+  public brushHorse() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = brushHorse(this.world, this.localPlayerId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'brush_horse', playerId: this.localPlayerId });
+    }
+  }
+
+  public toggleRideHorse() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = toggleRideHorse(this.world, this.localPlayerId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'toggle_ride_horse', playerId: this.localPlayerId });
+    }
+  }
+
+  public whistleHorse() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = whistleHorse(this.world, this.localPlayerId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'whistle_horse', playerId: this.localPlayerId });
+    }
+  }
+
+  public brushAnimal(animalId: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = brushAnimal(this.world, this.localPlayerId, animalId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'brush_animal', playerId: this.localPlayerId, animalId });
+    }
+  }
+
+  public feedAllAnimals() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = feedAllAnimals(this.world, this.localPlayerId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'feed_all_animals', playerId: this.localPlayerId });
+    }
+  }
+
+  public toggleGrazeBell() {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = toggleGrazeBell(this.world, this.localPlayerId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'toggle_graze_bell', playerId: this.localPlayerId });
+    }
+  }
+
+  public startIncubator(chickName?: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = startIncubator(this.world, this.localPlayerId, chickName);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'start_incubator', playerId: this.localPlayerId, chickName });
+    }
+  }
+
+  public winChickenSumo(animalId?: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = winChickenSumo(this.world, this.localPlayerId, animalId);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'win_chicken_sumo', playerId: this.localPlayerId, animalId });
+    }
+  }
+
+  public completeStoryChapter(chapter: number) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      const res = completeStoryChapter(this.world, this.localPlayerId, chapter);
+      this.applyActionFeedback(this.localPlayerId, res);
+      if (res.worldChanged) {
+        this.persistWorld();
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+    } else {
+      this.net.send({ type: 'complete_story_chapter', playerId: this.localPlayerId, chapter });
+    }
+  }
+
+  public markCutsceneSeen(cutsceneId: string, choiceNote?: string) {
+    if (!this.world) return;
+    if (this.isHostAuthority()) {
+      markStoryCutsceneSeen(this.world, cutsceneId, choiceNote);
+      this.persistWorld();
+      this.broadcastSnapshot();
+      this.notifyWorld();
+    } else {
+      this.net.send({ type: 'mark_cutscene_seen', playerId: this.localPlayerId, cutsceneId, choiceNote });
+    }
+  }
+
   private applyActionFeedback(targetPlayerId: string, res: ActionResult) {
     if (res.effect) {
       this.hooks.onEffect(res.effect);
       if (this.isHostAuthority() && this.net.connected) {
         this.net.send({ type: 'effect', effect: res.effect });
+      }
+    }
+    if (res.openStoryCutscene) {
+      this.hooks.onStoryCutscene?.(res.openStoryCutscene);
+      if (this.isHostAuthority() && this.net.connected) {
+        this.net.send({ type: 'story_cutscene', cutsceneId: res.openStoryCutscene });
       }
     }
     if (targetPlayerId === this.localPlayerId) {
@@ -2096,6 +2399,186 @@ export class GameController {
         this.broadcastSnapshot();
         this.notifyWorld();
       }
+      return;
+    }
+
+    if (msg.type === 'story_cutscene') {
+      this.hooks.onStoryCutscene?.(msg.cutsceneId);
+      return;
+    }
+
+    if (msg.type === 'watch_tv_recipe') {
+      const res = watchTvCookingShow(this.world, msg.playerId, msg.recipeId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'buy_tv_shop') {
+      const res = buyTvShopItem(this.world, msg.playerId, msg.tvItemId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'gift_sprite') {
+      const res = giftHarvestSprite(this.world, msg.playerId, msg.spriteId, msg.slotIndex);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'hire_sprite') {
+      const res = hireHarvestSprite(this.world, msg.playerId, msg.spriteId, msg.days);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'offer_goddess') {
+      const res = offerToHarvestGoddess(this.world, msg.playerId, msg.slotIndex);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'boil_spa_egg') {
+      const res = boilSpaEggAtOnsen(this.world, msg.playerId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'adopt_horse') {
+      const res = adoptHorse(this.world, msg.playerId, msg.name);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'brush_horse') {
+      const res = brushHorse(this.world, msg.playerId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'toggle_ride_horse') {
+      const res = toggleRideHorse(this.world, msg.playerId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'whistle_horse') {
+      const res = whistleHorse(this.world, msg.playerId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'brush_animal') {
+      const res = brushAnimal(this.world, msg.playerId, msg.animalId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'feed_all_animals') {
+      const res = feedAllAnimals(this.world, msg.playerId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'toggle_graze_bell') {
+      const res = toggleGrazeBell(this.world, msg.playerId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'start_incubator') {
+      const res = startIncubator(this.world, msg.playerId, msg.chickName);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'win_chicken_sumo') {
+      const res = winChickenSumo(this.world, msg.playerId, msg.animalId);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'complete_story_chapter') {
+      const res = completeStoryChapter(this.world, msg.playerId, msg.chapter);
+      this.applyActionFeedback(msg.playerId, res);
+      if (res.worldChanged) {
+        if (res.message) this.hooks.onToast(res.message);
+        this.broadcastSnapshot();
+        this.notifyWorld();
+      }
+      return;
+    }
+
+    if (msg.type === 'mark_cutscene_seen') {
+      markStoryCutsceneSeen(this.world, msg.cutsceneId, msg.choiceNote);
+      this.persistWorld();
+      this.broadcastSnapshot();
+      this.notifyWorld();
       return;
     }
 

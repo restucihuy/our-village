@@ -18,8 +18,9 @@ export type PlaceableKind =
   | 'cheese'
   | 'jam'
   | 'bee_house'
-  | 'coffee_maker';
-export type AnimalKind = 'chicken' | 'cow' | 'pig';
+  | 'coffee_maker'
+  | 'loom';
+export type AnimalKind = 'chicken' | 'cow' | 'pig' | 'sheep';
 export type PetKind = 'cat' | 'cat_black' | 'cat_white' | 'dog';
 export type UpgradeableToolId = 'hoe' | 'watering_can' | 'axe' | 'pickaxe';
 export type MineNodeKind = 'rock' | 'copper' | 'iron' | 'gold' | 'iridium' | 'gem';
@@ -219,6 +220,66 @@ export interface FarmAnimal {
   productReady: boolean;
   tx: number;
   ty: number;
+  daysOld?: number;
+  isAdult?: boolean;
+  fedToday?: boolean;
+  brushedToday?: boolean;
+  grazingOutside?: boolean;
+  isChampion?: boolean;
+  woolCooldown?: number;
+}
+
+export interface HorseState {
+  owned: boolean;
+  name: string;
+  hearts: number; // 0..5
+  daysOld: number;
+  isAdult: boolean;
+  brushedToday: boolean;
+  tx: number;
+  ty: number;
+  map: MapId;
+}
+
+export interface IncubatorState {
+  active: boolean;
+  daysLeft: number;
+  chickName?: string;
+}
+
+export type SpriteId = 'biru' | 'hijau' | 'merah';
+
+export interface HarvestSpriteState {
+  id: SpriteId;
+  points: number;
+  skillXp: number;
+  skillLevel: number; // 1..5
+  contractDays: number; // 0..7
+  giftedToday: boolean;
+  tx: number;
+  ty: number;
+}
+
+export type VillageLightId = 'farm' | 'nature' | 'fire' | 'sea';
+
+export interface StoryState {
+  chapter: number; // 1..5 (6 = Epilogue completed)
+  prologSeen: boolean;
+  seenCutscenes: string[];
+  completedChapters: number[];
+  lightsLit: VillageLightId[];
+  visitedForest: boolean;
+  visitedIsland: boolean;
+  visitedLighthouse: boolean;
+  foundLanternCrystal: boolean;
+  epilogueUnlocked: boolean;
+  choiceNotes: string[];
+}
+
+export interface TvPendingDelivery {
+  itemId: string;
+  name: string;
+  arriveDay: number;
 }
 
 export interface MineNodeState {
@@ -355,7 +416,10 @@ export interface PlayerProfile {
   maxWater: number;
   selectedSlot: number;
   inventory: (InventorySlot | null)[];
-  toolLevels: Record<UpgradeableToolId, number>; // 0=Dasar, 1=Tembaga, 2=Besi, 3=Emas
+  toolLevels: Record<UpgradeableToolId, number>; // 0=Dasar, 1=Tembaga, 2=Besi, 3=Emas, 4=Mystrile
+  toolXp?: Record<UpgradeableToolId, number>; // Mastery EXP 0..100+
+  fatigue?: number; // 0..100 Harvest Moon fatigue meter
+  ridingHorse?: boolean;
   skills: Record<SkillId, SkillProgress>;
   rings: [string | null, string | null]; // 2 ring equip slots
   picnicBuffDay?: number;
@@ -388,6 +452,18 @@ export interface WorldState {
   beeHouses: Record<string, BeeHouseState>; // key "x,y" on farm
   chests: Record<string, (InventorySlot | null)[]>; // key "x,y" on farm -> 18 slots
   animals: FarmAnimal[];
+  horse: HorseState;
+  incubator: IncubatorState;
+  sprites: Record<SpriteId, HarvestSpriteState>;
+  story: StoryState;
+  powerBerries: string[];
+  totalTilesTilled: number;
+  goddessOfferings: number;
+  goddessOfferedToday: boolean;
+  tvOwnedItems: string[];
+  tvPendingOrders: TvPendingDelivery[];
+  tvUnlockedRecipes: string[];
+  chickenSumoWon: boolean;
   mineFloor: number; // 1..10
   maxMineFloorUnlocked: number; // 1..10
   mineNodes: Record<string, MineNodeState>; // key "x,y" in current mine floor
@@ -470,7 +546,12 @@ export type ModalType =
   | 'museum'
   | 'guild'
   | 'island_boat'
-  | 'house_decor';
+  | 'house_decor'
+  | 'tv'
+  | 'sprites'
+  | 'goddess'
+  | 'story'
+  | 'chicken_sumo';
 
 export interface ActionResult {
   ok: boolean;
@@ -485,8 +566,9 @@ export interface ActionResult {
   };
   worldChanged?: boolean;
   openModal?: ModalType;
+  openStoryCutscene?: string;
   chestKey?: string;
-  artisanKind?: 'furnace' | 'mayo' | 'cheese' | 'jam' | 'coffee_maker';
+  artisanKind?: 'furnace' | 'mayo' | 'cheese' | 'jam' | 'coffee_maker' | 'loom';
   startFishing?: { fishId: string; tx: number; ty: number; usedBait?: boolean };
   dialogue?: DialoguePayload;
 }
@@ -515,6 +597,24 @@ export type NetMessage =
   | { type: 'sort_inventory'; playerId: string; chestKey?: string }
   | { type: 'buy_animal'; playerId: string; kind: AnimalKind; name: string }
   | { type: 'pet_animal'; playerId: string; animalId: string }
+  | { type: 'brush_animal'; playerId: string; animalId: string }
+  | { type: 'feed_all_animals'; playerId: string }
+  | { type: 'toggle_graze_bell'; playerId: string }
+  | { type: 'start_incubator'; playerId: string; chickName?: string }
+  | { type: 'adopt_horse'; playerId: string; name: string }
+  | { type: 'brush_horse'; playerId: string }
+  | { type: 'toggle_ride_horse'; playerId: string }
+  | { type: 'whistle_horse'; playerId: string }
+  | { type: 'win_chicken_sumo'; playerId: string; animalId?: string }
+  | { type: 'watch_tv_recipe'; playerId: string; recipeId: string }
+  | { type: 'buy_tv_shop'; playerId: string; tvItemId: string }
+  | { type: 'gift_sprite'; playerId: string; spriteId: SpriteId; slotIndex: number }
+  | { type: 'hire_sprite'; playerId: string; spriteId: SpriteId; days: 3 | 7 }
+  | { type: 'offer_goddess'; playerId: string; slotIndex: number }
+  | { type: 'boil_spa_egg'; playerId: string }
+  | { type: 'complete_story_chapter'; playerId: string; chapter: number }
+  | { type: 'mark_cutscene_seen'; playerId: string; cutsceneId: string; choiceNote?: string }
+  | { type: 'story_cutscene'; cutsceneId: string }
   | { type: 'upgrade_tool'; playerId: string; toolId: UpgradeableToolId }
   | { type: 'craft_sword'; playerId: string; swordId: string }
   | { type: 'upgrade_house'; playerId: string }

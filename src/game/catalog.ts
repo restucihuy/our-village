@@ -104,6 +104,14 @@ export const ANIMAL_CATALOG: AnimalShopDef[] = [
     face: 'assets/animals/pig_face.png',
     description: 'Mencari Jamur Truffle langka (260g) di hari cerah!',
   },
+  {
+    kind: 'sheep',
+    name: 'Domba Lembut',
+    price: 720,
+    productId: 'wool',
+    face: 'assets/animals/sheep_face.png',
+    description: 'Menghasilkan Wol Lembut (155g) tiap 2 hari! Pintal di Mesin Benang jadi Benang Wol (340g) 🐑',
+  },
 ];
 
 export const ANIMAL_BY_KIND: Record<AnimalKind, AnimalShopDef> = Object.fromEntries(
@@ -117,11 +125,12 @@ export const PET_CATALOG: { kind: PetKind; label: string; defaultName: string; f
   { kind: 'dog', label: 'Anak Anjing', defaultName: 'Bobi', face: 'assets/animals/dog_face.png' },
 ];
 
-export const TOOL_TIER_NAMES = ['Dasar', 'Tembaga', 'Besi', 'Emas'] as const;
+export const TOOL_TIER_NAMES = ['Dasar', 'Tembaga', 'Besi', 'Emas', 'Mystrile'] as const;
 export const TOOL_UPGRADE_COSTS: { level: number; barId: string; barQty: number; gold: number; label: string }[] = [
   { level: 1, barId: 'bar_copper', barQty: 3, gold: 300, label: 'Tembaga (3 petak / +1 tenaga)' },
   { level: 2, barId: 'bar_iron', barQty: 3, gold: 650, label: 'Besi (5 petak / +2 tenaga)' },
   { level: 3, barId: 'bar_gold', barQty: 3, gold: 1200, label: 'Emas (3×3 petak / +3 tenaga)' },
+  { level: 4, barId: 'bar_iridium', barQty: 3, gold: 2000, label: '💎 Mystrile (3×5 luas / +4 tenaga!)' },
 ];
 
 export interface SwordCraftDef {

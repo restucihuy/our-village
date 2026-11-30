@@ -59,7 +59,11 @@ export interface InteractablePoint {
     | 'guild'
     | 'island_boat'
     | 'lighthouse'
-    | 'house_decor';
+    | 'house_decor'
+    | 'tv'
+    | 'sprites_hut'
+    | 'goddess_shrine'
+    | 'story_book';
   title?: string;
   text?: string;
 }
@@ -370,11 +374,17 @@ function buildFarmMap(forestUnlocked = false, greenhouseUnlocked = false): MapDe
     portals.push({ tx: 28, ty: 5, toMap: 'greenhouse', toTx: 7, toTy: 10, toDir: 'up' });
   }
 
+  // Altar Dewi Panen by Pond at (26, 15)
+  stamps.push({ sheet: 'element', tx: 26, ty: 15, frame: 33, layer: 'decor', solid: true });
+  solid[15][26] = true;
+  tillable[15][26] = false;
+
   const interactables: InteractablePoint[] = [
     { tx: 11, ty: 6, kind: 'shipping_bin', title: 'Kotak Kirim' },
     { tx: 5, ty: 6, kind: 'mailbox', title: 'Kotak Pos & Buku Kita' },
     { tx: 21, ty: 6, kind: 'barn', title: 'Kandang Ternak' },
     { tx: 23, ty: 5, kind: 'barn', title: 'Kandang Ternak' },
+    { tx: 26, ty: 15, kind: 'goddess_shrine', title: '✨ Altar Dewi Panen' },
     {
       tx: 13,
       ty: 2,
@@ -505,6 +515,10 @@ function buildHouseMap(level: 1 | 2 | 3 = 1): MapDefinition {
     stampRect(stamps, solid, 'element', W - 2, H - 4, [[112], [128]], 'decor', 1);
   }
 
+  // 📺 Harvest Moon Interactive TV at (4, 1)
+  stamps.push({ sheet: 'element', tx: 4, ty: 1, frame: 118, layer: 'decor', solid: true });
+  solid[1][4] = true;
+
   // Cozy Kitchen Stove & Cooking Pot at (1, 3..4)
   stamps.push({ sheet: 'element', tx: 1, ty: 3, frame: 12, layer: 'decor', solid: true });
   stamps.push({ sheet: 'element', tx: 1, ty: 4, frame: 24, layer: 'decor', solid: true });
@@ -523,6 +537,9 @@ function buildHouseMap(level: 1 | 2 | 3 = 1): MapDefinition {
   const interactables: InteractablePoint[] = [
     { tx: 1, ty: 3, kind: 'kitchen', title: 'Dapur Kita' },
     { tx: 1, ty: 4, kind: 'kitchen', title: 'Dapur Kita' },
+    { tx: 2, ty: 2, kind: 'story_book', title: '📖 Buku Kisah Desa & Rapor' },
+    { tx: 3, ty: 2, kind: 'story_book', title: '📖 Buku Kisah Desa & Rapor' },
+    { tx: 4, ty: 1, kind: 'tv', title: '📺 TV Rumah (Cuaca, Masak, Shopping)' },
     { tx: 5, ty: 2, kind: 'house_decor', title: 'Katalog Gaya & Dekorasi Rumah' },
     { tx: 6, ty: 2, kind: 'house_decor', title: 'Katalog Gaya & Dekorasi Rumah' },
   ];
@@ -669,6 +686,12 @@ function buildVillageMap(): MapDefinition {
     stamps.push({ sheet: 'nature', tx: fx, ty: fy, frame: fr, layer: 'decor' });
   }
 
+  // 🧚 Pondok Kurcaci Kebun (Harvest Sprites Hut) at south-west garden (3..4, 15..16)
+  setDirt(4, 14);
+  stampRect(stamps, solid, 'house', 3, 15, [[26, 28], [92, 94]], 'decor', 0);
+  stamps.push({ sheet: 'element', tx: 5, ty: 16, frame: 32, layer: 'decor', solid: true });
+  solid[16][5] = true;
+
   const portals: Portal[] = [
     { tx: 0, ty: 9, toMap: 'farm', toTx: 32, toTy: 10, toDir: 'left' },
     { tx: 0, ty: 10, toMap: 'farm', toTx: 32, toTy: 11, toDir: 'left' },
@@ -681,6 +704,11 @@ function buildVillageMap(): MapDefinition {
     { tx: 10, ty: 5, kind: 'shop', title: 'Toko Benih Pak Budi' },
     { tx: 12, ty: 10, kind: 'well', title: 'Sumur Desa' },
     { tx: 7, ty: 7, kind: 'board', title: 'Papan Pesanan & Kalender' },
+    { tx: 3, ty: 15, kind: 'sprites_hut', title: '🧚 Pondok Kurcaci Kebun' },
+    { tx: 4, ty: 15, kind: 'sprites_hut', title: '🧚 Pondok Kurcaci Kebun' },
+    { tx: 3, ty: 16, kind: 'sprites_hut', title: '🧚 Pondok Kurcaci Kebun' },
+    { tx: 4, ty: 16, kind: 'sprites_hut', title: '🧚 Pondok Kurcaci Kebun' },
+    { tx: 5, ty: 16, kind: 'sprites_hut', title: '🧚 Pondok Kurcaci Kebun' },
     { tx: 21, ty: 5, kind: 'community_hall', title: 'Balai Desa (Bundel)' },
     { tx: 22, ty: 5, kind: 'community_hall', title: 'Balai Desa (Bundel)' },
     { tx: 23, ty: 5, kind: 'community_hall', title: 'Balai Desa (Bundel)' },
@@ -1063,6 +1091,17 @@ function buildForestMap(): MapDefinition {
     stamps.push({ sheet: 'nature', tx: fx, ty: fy, frame: fr, layer: 'decor' });
   }
 
+  // ✨ Kolam Dewi Panen (Harvest Goddess Pond) at north-west clearing (6..8, 4..5)
+  for (let gy = 4; gy <= 5; gy++) {
+    for (let gx = 6; gx <= 8; gx++) {
+      stamps.push({ sheet: 'water', tx: gx, ty: gy, frame: 197, layer: 'ground', solid: true });
+      solid[gy][gx] = true;
+      water[gy][gx] = true;
+    }
+  }
+  stamps.push({ sheet: 'element', tx: 7, ty: 6, frame: 33, layer: 'decor', solid: true });
+  solid[6][7] = true;
+
   // Onsen welcome sign at (15, 9)
   stamps.push({ sheet: 'element', tx: 15, ty: 9, frame: 32, layer: 'decor', solid: true });
   solid[9][15] = true;
@@ -1074,12 +1113,16 @@ function buildForestMap(): MapDefinition {
   ];
 
   const interactables: InteractablePoint[] = [
+    { tx: 6, ty: 5, kind: 'goddess_shrine', title: '✨ Kolam Dewi Panen' },
+    { tx: 7, ty: 5, kind: 'goddess_shrine', title: '✨ Kolam Dewi Panen' },
+    { tx: 8, ty: 5, kind: 'goddess_shrine', title: '✨ Kolam Dewi Panen' },
+    { tx: 7, ty: 6, kind: 'goddess_shrine', title: '✨ Kolam Dewi Panen' },
     {
       tx: 15,
       ty: 9,
       kind: 'onsen',
       title: '♨️ Kolam Air Panas (Onsen)',
-      text: 'Masuk ke kolam air panas untuk berendam! Energi ⚡ & HP ❤️ pulih otomatis — makin hangat kalau berendam berdua pasangan 💕',
+      text: 'Masuk ke kolam air panas untuk berendam! Energi ⚡ & HP ❤️ pulih otomatis — bawa Telur Segar ke sini untuk merebus Telur Rebus Onsen! 🥚♨️',
     },
     { tx: 5, ty: 13, kind: 'picnic', title: 'Selimut Piknik Hutan' },
     { tx: 6, ty: 13, kind: 'picnic', title: 'Selimut Piknik Hutan' },

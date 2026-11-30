@@ -13,7 +13,10 @@
     { "id": "cook_sup_jamur", "outputId": "dish_sup_jamur", "outputQty": 1, "ingredients": [{ "itemId": "mushroom_red", "qty": 1 }, { "itemId": "wild_berry", "qty": 1 }] },
     { "id": "cook_pai_apel", "outputId": "dish_pai_apel", "outputQty": 1, "ingredients": [{ "itemId": "fruit_apple", "qty": 2 }] },
     { "id": "cook_es_kelapa", "outputId": "dish_es_kelapa", "outputQty": 1, "ingredients": [{ "itemId": "fruit_coconut", "qty": 1 }, { "itemId": "honey_wild", "qty": 1 }] },
-    { "id": "cook_pai_nanas", "outputId": "dish_pai_nanas", "outputQty": 1, "ingredients": [{ "itemId": "crop_nanas", "qty": 1 }, { "itemId": "egg", "qty": 1 }] }
+    { "id": "cook_pai_nanas", "outputId": "dish_pai_nanas", "outputQty": 1, "ingredients": [{ "itemId": "crop_nanas", "qty": 1 }, { "itemId": "egg", "qty": 1 }] },
+    { "id": "cook_ramen_onsen", "outputId": "dish_ramen_onsen", "outputQty": 1, "ingredients": [{ "itemId": "spa_egg", "qty": 1 }, { "itemId": "crop_wortel", "qty": 1 }] },
+    { "id": "cook_kari_desa", "outputId": "dish_kari_desa", "outputQty": 1, "ingredients": [{ "itemId": "crop_kentang", "qty": 1 }, { "itemId": "crop_wortel", "qty": 1 }, { "itemId": "milk", "qty": 1 }] },
+    { "id": "cook_kue_madu", "outputId": "dish_kue_madu", "outputQty": 1, "ingredients": [{ "itemId": "honey_wild", "qty": 1 }, { "itemId": "egg", "qty": 1 }, { "itemId": "milk", "qty": 1 }] }
   ],
   "crafting": [
     { "id": "craft_chest", "outputId": "place_chest", "outputQty": 1, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 2 }] },
@@ -31,6 +34,7 @@
     { "id": "craft_mayo", "outputId": "place_mayo", "outputQty": 1, "reqSkill": "farming", "reqLevel": 2, "ingredients": [{ "itemId": "wood", "qty": 8 }, { "itemId": "stone", "qty": 4 }, { "itemId": "bar_copper", "qty": 1 }] },
     { "id": "craft_cheese", "outputId": "place_cheese", "outputQty": 1, "reqSkill": "farming", "reqLevel": 3, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 6 }, { "itemId": "bar_iron", "qty": 1 }] },
     { "id": "craft_jam", "outputId": "place_jam", "outputQty": 1, "reqSkill": "farming", "reqLevel": 3, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "stone", "qty": 6 }, { "itemId": "bar_copper", "qty": 1 }] },
+    { "id": "craft_loom", "outputId": "place_loom", "outputQty": 1, "reqSkill": "farming", "reqLevel": 2, "ingredients": [{ "itemId": "wood", "qty": 10 }, { "itemId": "bar_iron", "qty": 1 }, { "itemId": "fiber", "qty": 5 }] },
     { "id": "craft_coffee_maker", "outputId": "place_coffee_maker", "outputQty": 1, "reqSkill": "farming", "reqLevel": 3, "ingredients": [{ "itemId": "wood", "qty": 12 }, { "itemId": "bar_iron", "qty": 2 }, { "itemId": "bar_copper", "qty": 1 }] },
     { "id": "craft_sprinkler_super", "outputId": "place_sprinkler_super", "outputQty": 1, "reqSkill": "farming", "reqLevel": 4, "ingredients": [{ "itemId": "bar_iron", "qty": 1 }, { "itemId": "bar_gold", "qty": 1 }, { "itemId": "stone", "qty": 6 }] },
     { "id": "craft_ring_glow", "outputId": "ring_glow", "outputQty": 1, "reqSkill": "mining", "reqLevel": 3, "ingredients": [{ "itemId": "bar_gold", "qty": 2 }, { "itemId": "gem_topaz", "qty": 1 }] },
@@ -44,6 +48,7 @@
     { "id": "smelt_iridium", "outputId": "bar_iridium", "outputQty": 1, "ingredients": [{ "itemId": "ore_iridium", "qty": 3 }, { "itemId": "wood", "qty": 3 }] },
     { "id": "make_mayo", "outputId": "art_mayo", "outputQty": 1, "ingredients": [{ "itemId": "egg", "qty": 1 }] },
     { "id": "make_cheese", "outputId": "art_cheese", "outputQty": 1, "ingredients": [{ "itemId": "milk", "qty": 1 }] },
+    { "id": "make_yarn", "outputId": "art_yarn", "outputQty": 1, "ingredients": [{ "itemId": "wool", "qty": 1 }] },
     { "id": "make_jam_stroberi", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_stroberi", "qty": 1 }] },
     { "id": "make_jam_semangka", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_semangka", "qty": 1 }] },
     { "id": "make_jam_labu", "outputId": "art_jam", "outputQty": 1, "ingredients": [{ "itemId": "crop_labu", "qty": 1 }] },

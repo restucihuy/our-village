@@ -117,6 +117,7 @@ interface WeatherDrop {
 
 interface ActorVisual {
   sprite: Phaser.GameObjects.Sprite;
+  mountSprite: Phaser.GameObjects.Sprite;
   shadow: Phaser.GameObjects.Ellipse;
   label: Phaser.GameObjects.Text;
   heldSprite: Phaser.GameObjects.Image;
@@ -126,6 +127,7 @@ interface ActorVisual {
   targetY: number;
   dir: Direction;
   moving: boolean;
+  ridingHorse?: boolean;
   actionUntil: number;
   swinging: boolean;
   emote?: Phaser.GameObjects.Image;
@@ -160,7 +162,7 @@ const DIR_VEC: Record<Direction, [number, number]> = {
 
 const IDLE_FRAME: Record<Direction, number> = { down: 0, up: 1, left: 2, right: 3 };
 const ACTION_FRAME: Record<Direction, number> = { down: 16, up: 17, left: 18, right: 19 };
-const ANIMAL_SHEETS = ['cat', 'cat_black', 'cat_white', 'dog', 'chicken', 'cow', 'pig'] as const;
+const ANIMAL_SHEETS = ['cat', 'cat_black', 'cat_white', 'dog', 'chicken', 'cow', 'pig', 'sheep', 'horse'] as const;
 const MONSTER_SHEETS = ['Slime', 'Slime2', 'BlueBat', 'Skull', 'Flam', 'SlimeKing', 'FlamBoss'] as const;
 const NPC_MOOD_EMOJIS = ['🎵', '🌸', '✨', '☕', '☀️', '🍃'];
 
@@ -174,6 +176,22 @@ export class VillageScene extends Phaser.Scene {
   private placedVisuals = new Map<string, DynamicPlacedVisual>();
   private fruitTreeVisuals = new Map<string, DynamicFruitTreeVisual>();
   private animalVisuals = new Map<string, DynamicAnimalVisual>();
+  private horseVisual: {
+    sprite: Phaser.GameObjects.Sprite;
+    shadow: Phaser.GameObjects.Ellipse;
+    label: Phaser.GameObjects.Text;
+  } | null = null;
+  private spriteHelperVisuals = new Map<
+    string,
+    {
+      sprite: Phaser.GameObjects.Sprite;
+      shadow: Phaser.GameObjects.Ellipse;
+      label: Phaser.GameObjects.Text;
+      baseX: number;
+      baseY: number;
+      phase: number;
+    }
+  >();
   private mineNodeVisuals = new Map<string, DynamicSimpleVisual>();
   private monsterVisuals = new Map<string, DynamicMonsterVisual>();
   private mineStairContainer: Phaser.GameObjects.Container | null = null;
@@ -385,7 +403,17 @@ export class VillageScene extends Phaser.Scene {
     this.load.image('soil_dry', 'assets/farm/soil_dry.png');
     this.load.image('soil_wet', 'assets/farm/soil_wet.png');
 
-    const charKeys = Array.from(new Set([...AVATARS.map((a) => a.id), ...VILLAGERS.map((v) => v.sprite), 'Villager']));
+    const charKeys = Array.from(
+      new Set([
+        ...AVATARS.map((a) => a.id),
+        ...VILLAGERS.map((v) => v.sprite),
+        'Villager',
+        'Spirit',
+        'SpriteBlue',
+        'SpriteGreen',
+        'SpriteRed',
+      ])
+    );
     for (const ck of charKeys) {
       this.load.spritesheet(`char_${ck}`, `assets/chars/${ck}.png`, { frameWidth: 16, frameHeight: 16 });
     }
@@ -566,7 +594,17 @@ export class VillageScene extends Phaser.Scene {
   }
 
   private createCharacterAnimations() {
-    const charKeys = Array.from(new Set([...AVATARS.map((a) => a.id), ...VILLAGERS.map((v) => v.sprite), 'Villager']));
+    const charKeys = Array.from(
+      new Set([
+        ...AVATARS.map((a) => a.id),
+        ...VILLAGERS.map((v) => v.sprite),
+        'Villager',
+        'Spirit',
+        'SpriteBlue',
+        'SpriteGreen',
+        'SpriteRed',
+      ])
+    );
     const dirs: { d: Direction; frames: number[] }[] = [
       { d: 'down', frames: [0, 4, 8, 12] },
       { d: 'up', frames: [1, 5, 9, 13] },
@@ -915,6 +953,8 @@ export class VillageScene extends Phaser.Scene {
       this.addMapLabel(11 * TILE_SIZE + 8, 6 * TILE_SIZE - 4, 'Kotak Kirim', '#3a2414');
       this.addMapLabel(5 * TILE_SIZE + 8, 6 * TILE_SIZE - 4, 'Kotak Pos', '#5c233a');
       this.addMapLabel(23 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, 'Kandang', '#4a2b14');
+      this.addMapLabel(26 * TILE_SIZE + 8, 15 * TILE_SIZE - 4, '✨ Dewi Panen', '#185446');
+      this.addAmbientGlow(26 * TILE_SIZE + 8, 15 * TILE_SIZE + 4, 24, 0x6ee7b7);
       this.addMapLabel(
         28 * TILE_SIZE + 12,
         3 * TILE_SIZE - 2,
@@ -962,6 +1002,8 @@ export class VillageScene extends Phaser.Scene {
       this.addMapLabel(10 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, 'Toko Benih', '#243a40');
       this.addMapLabel(22 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, '🏛️ Balai Desa', '#2f295e');
       this.addMapLabel(7 * TILE_SIZE + 8, 7 * TILE_SIZE - 4, 'Papan', '#4a2b14');
+      this.addMapLabel(4 * TILE_SIZE, 15 * TILE_SIZE - 3, '🧚 Pondok Kurcaci', '#1c5642');
+      this.addAmbientGlow(4 * TILE_SIZE, 16 * TILE_SIZE, 28, 0x7ef7c7);
       this.addMapLabel(16 * TILE_SIZE + 8, 14 * TILE_SIZE - 2, 'Bengkel', '#4e2918');
       this.addMapLabel(21 * TILE_SIZE + 8, 14 * TILE_SIZE - 2, '🏛️ Museum', '#2d3b66');
       this.addMapLabel(18 * TILE_SIZE + 8, 15 * TILE_SIZE - 4, 'Tungku', '#5c2614');
@@ -981,7 +1023,14 @@ export class VillageScene extends Phaser.Scene {
       const bedLabelX = (this.builtHouseLevel === 3 ? 17 : this.builtHouseLevel === 2 ? 13 : 9) * TILE_SIZE;
       this.addMapLabel(bedLabelX, 2 * TILE_SIZE - 2, 'Kasur Berdua', '#4a1c28');
       this.addMapLabel(1 * TILE_SIZE + 8, 3 * TILE_SIZE - 2, 'Dapur', '#5a2a10');
-      this.addMapLabel(6 * TILE_SIZE, 1 * TILE_SIZE + 8, '🎨 Gaya & Dekorasi', '#3b2c5c');
+      this.addMapLabel(2 * TILE_SIZE + 12, 1 * TILE_SIZE + 6, '📖 Kisah', '#4b2d18');
+      this.addMapLabel(4 * TILE_SIZE + 8, 1 * TILE_SIZE + 1, '📺 TV', '#1c4466');
+      // Glowing pixel CRT screen on the House TV at (4, 1)
+      const tvBox = this.add.rectangle(4 * TILE_SIZE + 8, 1 * TILE_SIZE + 8, 12, 10, 0x2a2434).setStrokeStyle(1, 0x7a6554).setDepth(32);
+      const tvScr = this.add.rectangle(4 * TILE_SIZE + 8, 1 * TILE_SIZE + 7, 9, 6, 0x62d8ff, 0.92).setDepth(33);
+      this.mapContainer.add([tvBox, tvScr]);
+      this.addAmbientGlow(4 * TILE_SIZE + 8, 1 * TILE_SIZE + 8, 18, 0x62d8ff);
+      this.addMapLabel(6 * TILE_SIZE, 1 * TILE_SIZE + 8, '🎨 Dekor', '#3b2c5c');
     } else if (mapId === 'mine') {
       this.addMapLabel(10 * TILE_SIZE + 8, 2 * TILE_SIZE - 3, 'Lift (Lt.1-10)', '#2a1f36');
       this.addMapLabel(10 * TILE_SIZE, 15 * TILE_SIZE - 2, '↓ Desa', '#2a1f36');
@@ -1007,6 +1056,8 @@ export class VillageScene extends Phaser.Scene {
       this.addAmbientGlow(9 * TILE_SIZE, 8 * TILE_SIZE, 34, 0xff8c38);
     } else if (mapId === 'forest') {
       this.addMapLabel(13 * TILE_SIZE, 19 * TILE_SIZE + 4, '↓ Kebun Kita', '#1f4430');
+      this.addMapLabel(7 * TILE_SIZE + 8, 4 * TILE_SIZE - 4, '✨ Kolam Dewi Panen', '#185947');
+      this.addAmbientGlow(7 * TILE_SIZE + 8, 5 * TILE_SIZE, 34, 0x6ee7b7);
       this.addMapLabel(19 * TILE_SIZE + 8, 5 * TILE_SIZE - 3, '♨️ Kolam Air Panas', '#175469');
       this.addMapLabel(6 * TILE_SIZE, 13 * TILE_SIZE - 3, '🧺 Piknik Hutan 💕', '#78264c');
       // Soft soothing teal glow over the Onsen hot spring
@@ -1026,13 +1077,23 @@ export class VillageScene extends Phaser.Scene {
       this.addMapLabel(2 * TILE_SIZE + 8, 9 * TILE_SIZE + 6, '⛵ Pantai Selatan', '#164561');
       this.addMapLabel(11 * TILE_SIZE, 7 * TILE_SIZE + 10, '🏝️ Kebun Tropis', '#1b5438');
       this.addMapLabel(6 * TILE_SIZE + 8, 6 * TILE_SIZE + 8, '💧 Mata Air', '#155470');
-      this.addMapLabel(20 * TILE_SIZE + 8, 5 * TILE_SIZE - 4, '🌅 Mercusuar Sunset', '#7a2e14');
+      this.addMapLabel(
+        20 * TILE_SIZE + 8,
+        5 * TILE_SIZE - 4,
+        world?.story?.epilogueUnlocked ? '✨ Mercusuar Menyala!' : '🌅 Mercusuar Sunset',
+        world?.story?.epilogueUnlocked ? '#9a4e08' : '#7a2e14'
+      );
       // Return sailboat moored at west pier
       const boatHull = this.add.rectangle(1 * TILE_SIZE + 10, 12 * TILE_SIZE + 2, 22, 9, 0x8b5a2b).setStrokeStyle(1, 0x3b2210).setDepth(300);
       const boatSail = this.add.triangle(1 * TILE_SIZE + 11, 11 * TILE_SIZE + 8, 0, 10, 6, 0, 12, 10, 0xfff8e7).setDepth(301);
       this.mapContainer.add([boatHull, boatSail]);
-      // Golden Sunset Lighthouse ambient glow & tropical fireflies!
-      this.addAmbientGlow(20 * TILE_SIZE + 8, 7 * TILE_SIZE, 48, 0xffb347);
+      // Golden Sunset Lighthouse ambient glow (radiant beacon once Epilogue unlocked!)
+      this.addAmbientGlow(
+        20 * TILE_SIZE + 8,
+        7 * TILE_SIZE,
+        world?.story?.epilogueUnlocked ? 86 : 48,
+        world?.story?.epilogueUnlocked ? 0xffe066 : 0xffb347
+      );
       for (let i = 0; i < 16; i++) {
         const bx = (4 + Math.random() * (def.width - 8)) * TILE_SIZE;
         const by = (4 + Math.random() * (def.height - 8)) * TILE_SIZE;
@@ -1158,6 +1219,18 @@ export class VillageScene extends Phaser.Scene {
       ag.inner.destroy();
     }
     this.ambientGlows = [];
+    if (this.horseVisual) {
+      this.horseVisual.sprite.destroy();
+      this.horseVisual.shadow.destroy();
+      this.horseVisual.label.destroy();
+      this.horseVisual = null;
+    }
+    for (const sh of this.spriteHelperVisuals.values()) {
+      sh.sprite.destroy();
+      sh.shadow.destroy();
+      sh.label.destroy();
+    }
+    this.spriteHelperVisuals.clear();
   }
 
   private syncPlotsMap(plotsMap: Record<string, import('./types').PlotState>) {
@@ -1481,14 +1554,88 @@ export class VillageScene extends Phaser.Scene {
           };
           this.animalVisuals.set(ani.id, av);
         }
-        av.label.setText(ani.name);
-        const prodEmoji = ani.kind === 'chicken' ? '🥚' : ani.kind === 'cow' ? '🥛' : '🍄';
-        if (ani.productReady) {
+        av.label.setText(ani.isChampion ? `🏆 ${ani.name}` : ani.name);
+        av.sprite.setScale(ani.isAdult === false ? 0.78 : 1);
+        const prodEmoji = ani.kind === 'chicken' ? '🥚' : ani.kind === 'cow' ? '🥛' : ani.kind === 'sheep' ? '🧶' : '🍄';
+        if (ani.productReady && ani.isAdult !== false) {
           av.badge.setText(prodEmoji).setVisible(true);
         } else {
           av.badge.setVisible(false);
         }
       }
+
+      // 🧚 Render Active Hired Harvest Sprites strolling around the Farm!
+      const spriteDefs: { id: 'biru' | 'hijau' | 'merah'; tex: string; tag: string; bx: number; by: number; phase: number }[] = [
+        { id: 'biru', tex: 'char_SpriteBlue', tag: '💧 Biru', bx: 10 * TILE_SIZE + 8, by: 14 * TILE_SIZE + 8, phase: 0 },
+        { id: 'hijau', tex: 'char_SpriteGreen', tag: '🌾 Hijau', bx: 13 * TILE_SIZE + 8, by: 15 * TILE_SIZE + 8, phase: 2.1 },
+        { id: 'merah', tex: 'char_SpriteRed', tag: '🐄 Merah', bx: 22 * TILE_SIZE + 8, by: 8 * TILE_SIZE + 8, phase: 4.2 },
+      ];
+      for (const sd of spriteDefs) {
+        const spState = world.sprites?.[sd.id];
+        const activeOnDuty = Boolean(spState && spState.contractDays > 0);
+        const existing = this.spriteHelperVisuals.get(sd.id);
+        if (activeOnDuty && !existing) {
+          const sh = this.add.ellipse(sd.bx, sd.by + 5, 9, 3.5, 0x000000, 0.22).setDepth(sd.by - 1);
+          const sp = this.add.sprite(sd.bx, sd.by, sd.tex, 0).setScale(0.84).setDepth(sd.by + 3);
+          const lb = this.add
+            .text(sd.bx, sd.by - 10, sd.tag, {
+              fontSize: '6px',
+              fontFamily: 'monospace',
+              color: '#d6ffea',
+              stroke: '#163828',
+              strokeThickness: 2,
+              resolution: 3,
+            })
+            .setOrigin(0.5, 1)
+            .setDepth(8650);
+          this.spriteHelperVisuals.set(sd.id, { sprite: sp, shadow: sh, label: lb, baseX: sd.bx, baseY: sd.by, phase: sd.phase });
+        } else if (!activeOnDuty && existing) {
+          existing.sprite.destroy();
+          existing.shadow.destroy();
+          existing.label.destroy();
+          this.spriteHelperVisuals.delete(sd.id);
+        }
+      }
+    }
+
+    // 🐎 Render Personal Horse on its current outdoor map when nobody is riding!
+    const someoneRiding = Object.values(world.players || {}).some((p) => p.ridingHorse);
+    const showHorseHere =
+      Boolean(world.horse?.owned) &&
+      !someoneRiding &&
+      (world.horse.map || 'farm') === this.currentMap &&
+      this.currentMap !== 'house' &&
+      this.currentMap !== 'mine' &&
+      this.currentMap !== 'greenhouse';
+    if (showHorseHere && world.horse) {
+      const hx = world.horse.tx * TILE_SIZE + 8;
+      const hy = world.horse.ty * TILE_SIZE + 8;
+      if (!this.horseVisual) {
+        const sh = this.add.ellipse(hx, hy + 6, 13, 5, 0x000000, 0.26).setDepth(hy - 1);
+        const sp = this.add.sprite(hx, hy, 'horse', 0).setDepth(hy + 2);
+        sp.play('horse_idle');
+        const lb = this.add
+          .text(hx, hy - 11, `🐎 ${world.horse.name}`, {
+            fontSize: '6px',
+            fontFamily: 'monospace',
+            color: '#ffe8b5',
+            stroke: '#3a2210',
+            strokeThickness: 2,
+            resolution: 3,
+          })
+          .setOrigin(0.5, 1)
+          .setDepth(8650);
+        this.horseVisual = { sprite: sp, shadow: sh, label: lb };
+      }
+      const sc = world.horse.isAdult ? 1.14 : 0.85;
+      this.horseVisual.sprite.setPosition(hx, hy).setScale(sc).setDepth(hy + 2);
+      this.horseVisual.shadow.setPosition(hx, hy + 6).setDepth(hy - 1);
+      this.horseVisual.label.setPosition(hx, hy - 11).setText(`🐎 ${world.horse.name}${world.horse.isAdult ? '' : ' (Poni)'}`);
+    } else if (this.horseVisual) {
+      this.horseVisual.sprite.destroy();
+      this.horseVisual.shadow.destroy();
+      this.horseVisual.label.destroy();
+      this.horseVisual = null;
     }
 
     // Sync Greenhouse all-season plots
@@ -1855,6 +2002,7 @@ export class VillageScene extends Phaser.Scene {
     for (const [id, av] of this.actors.entries()) {
       if (!activeIds.has(id)) {
         av.sprite.destroy();
+        av.mountSprite.destroy();
         av.shadow.destroy();
         av.label.destroy();
         av.heldSprite.destroy();
@@ -1884,6 +2032,8 @@ export class VillageScene extends Phaser.Scene {
 
     if (!av) {
       const sh = this.add.ellipse(p.x, p.y + 6, 10, 4, 0x000000, 0.25);
+      const mount = this.add.sprite(p.x, p.y + 7, 'horse', 0).setScale(1.4).setVisible(false);
+      mount.play('horse_idle');
       const sp = this.add.sprite(p.x, p.y, `char_${p.avatar}`, IDLE_FRAME[p.dir]);
       const held = this.add.image(p.x, p.y, 'item_hoe').setVisible(false).setScale(0.78);
       const lb = this.add
@@ -1899,6 +2049,7 @@ export class VillageScene extends Phaser.Scene {
         .setDepth(8700);
       av = {
         sprite: sp,
+        mountSprite: mount,
         shadow: sh,
         label: lb,
         heldSprite: held,
@@ -1908,6 +2059,7 @@ export class VillageScene extends Phaser.Scene {
         targetY: p.y,
         dir: p.dir,
         moving: p.moving,
+        ridingHorse: Boolean(p.ridingHorse),
         actionUntil: 0,
         swinging: false,
       };
@@ -1918,6 +2070,7 @@ export class VillageScene extends Phaser.Scene {
       av.avatar = p.avatar;
       av.sprite.setTexture(`char_${p.avatar}`, IDLE_FRAME[p.dir]);
     }
+    av.ridingHorse = Boolean(p.ridingHorse);
     const nextItemId = p.inventory[p.selectedSlot]?.itemId || null;
     if (av.heldItemId !== nextItemId) {
       av.heldItemId = nextItemId;
@@ -1925,8 +2078,9 @@ export class VillageScene extends Phaser.Scene {
         av.heldSprite.setTexture(`item_${nextItemId}`);
       }
     }
-    av.label.setText(p.inBed ? `${p.name} 💤` : p.name);
+    av.label.setText(p.inBed ? `${p.name} 💤` : p.ridingHorse ? `🐎 ${p.name}` : p.name);
     av.sprite.setVisible(sameMap);
+    av.mountSprite.setVisible(sameMap && Boolean(p.ridingHorse));
     av.shadow.setVisible(sameMap);
     av.label.setVisible(sameMap);
     av.heldSprite.setVisible(sameMap && Boolean(av.heldItemId) && !av.swinging && !p.inBed);
@@ -2779,8 +2933,9 @@ export class VillageScene extends Phaser.Scene {
       }
     }
 
-    // Combine Speed Buffs: Picnic (+15%), Coffee (+28%), High-Five (+18%)!
+    // Combine Speed Buffs: Horse (+60%!), Picnic (+15%), Coffee (+28%), High-Five (+18%)!
     let speedMult = 1;
+    if (local.ridingHorse) speedMult *= 1.6;
     if (local.picnicBuffDay === world.day) speedMult *= 1.15;
     if (local.coffeeBuffDay === world.day && world.minutes < (local.coffeeBuffUntil || 0)) speedMult *= 1.28;
     if (local.highFivedDay === world.day && world.minutes < (local.highFiveBuffUntil || 0)) speedMult *= 1.18;
@@ -2947,6 +3102,7 @@ export class VillageScene extends Phaser.Scene {
       if (!p) continue;
       const sameMap = p.map === this.currentMap;
       av.sprite.setVisible(sameMap);
+      av.mountSprite.setVisible(sameMap && Boolean(p.ridingHorse));
       av.shadow.setVisible(sameMap);
       av.label.setVisible(sameMap);
       if (!sameMap) {
@@ -2966,14 +3122,38 @@ export class VillageScene extends Phaser.Scene {
       av.sprite.x += (p.x - av.sprite.x) * lerp;
       av.sprite.y += (p.y - av.sprite.y) * lerp;
       av.dir = p.dir;
+      av.ridingHorse = Boolean(p.ridingHorse);
       av.moving = p.moving || Math.hypot(p.x - av.sprite.x, p.y - av.sprite.y) > 1.5;
       this.animateActor(av, time, p.inBed);
+    }
+
+    // Gently stroll active hired Harvest Sprites across Farm!
+    if (this.currentMap === 'farm' && this.spriteHelperVisuals.size > 0) {
+      for (const sh of this.spriteHelperVisuals.values()) {
+        const sx = sh.baseX + Math.sin(time / 1200 + sh.phase) * 18;
+        const sy = sh.baseY + Math.cos(time / 1600 + sh.phase) * 9;
+        const hop = Math.abs(Math.sin(time / 240 + sh.phase)) * 2.2;
+        sh.sprite.setPosition(sx, sy - hop).setDepth(sy + 3);
+        sh.shadow.setPosition(sx, sy + 5).setDepth(sy - 1);
+        sh.label.setPosition(sx, sy - 10 - hop);
+      }
     }
   }
 
   private animateActor(av: ActorVisual, time: number, inBed = false) {
     av.sprite.setDepth(av.sprite.y + 4);
-    av.shadow.setPosition(av.sprite.x, av.sprite.y + 6).setDepth(av.sprite.y - 1);
+    const gallop = av.ridingHorse && av.moving ? Math.abs(Math.sin(time / 95)) * 2.5 : 0;
+    if (av.ridingHorse && av.sprite.visible) {
+      av.mountSprite
+        .setVisible(true)
+        .setPosition(av.sprite.x, av.sprite.y + 7 - gallop * 0.5)
+        .setFlipX(av.dir === 'right')
+        .setDepth(av.sprite.y + 2);
+      av.shadow.setPosition(av.sprite.x, av.sprite.y + 11).setScale(1.45, 1.15).setDepth(av.sprite.y - 1);
+    } else {
+      av.mountSprite.setVisible(false);
+      av.shadow.setPosition(av.sprite.x, av.sprite.y + 6).setScale(1, 1).setDepth(av.sprite.y - 1);
+    }
 
     const def = av.heldItemId ? ITEM_BY_ID[av.heldItemId] : null;
     const showHeld = av.sprite.visible && Boolean(def) && !av.swinging && !inBed && this.textures.exists(`item_${av.heldItemId}`);
@@ -3349,7 +3529,7 @@ export class VillageScene extends Phaser.Scene {
     const charging = this.chargeActive && this.canChargeHeldTool();
     if (isFarmable && (heldId === 'hoe' || heldId === 'watering_can')) {
       const lv = local.toolLevels?.[heldId] || 0;
-      const effLv = charging ? Math.min(3, lv + 1) : lv;
+      const effLv = charging ? Math.min(4, lv + 1) : lv;
       if (effLv > 0) {
         tiles = getToolTargetTiles(local.dir, f.tx, f.ty, effLv).filter(([tx, ty]) => isInBounds(map, tx, ty));
         color = charging

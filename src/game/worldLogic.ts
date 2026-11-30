@@ -1,4 +1,12 @@
 import {
+  HARVEST_SPRITES,
+  HARVEST_SPRITE_BY_ID,
+  POWER_BERRIES,
+  STORY_CHAPTERS,
+  TV_COOKING_SHOWS,
+  TV_SHOP_CATALOG,
+} from '../data/story';
+import {
   ANIMAL_BY_KIND,
   ARTISAN_RECIPES,
   AVATARS,
@@ -43,8 +51,11 @@ import type {
   FarmAnimal,
   FishDef,
   ForestNodeState,
+  HarvestSpriteState,
+  HorseState,
   HouseFloorStyle,
   HouseWallStyle,
+  IncubatorState,
   InventorySlot,
   ItemQuality,
   MapId,
@@ -65,6 +76,8 @@ import type {
   ShippingEntry,
   SkillId,
   SkillProgress,
+  SpriteId,
+  StoryState,
   UpgradeableToolId,
   VillagerDef,
   WeatherId,
@@ -85,8 +98,10 @@ export const MAX_MINE_FLOOR = 10;
 export const HOUSE_UPGRADE_COST = { gold: 800, wood: 25, stone: 15 };
 export const FOREST_MANUAL_UNLOCK_COST = 500;
 export const WEDDING_RING_PRICE = 1000;
-export const WATERING_CAP_BY_LEVEL = [20, 30, 45, 60] as const;
+export const WATERING_CAP_BY_LEVEL = [20, 30, 45, 60, 80] as const;
 export const SKILL_XP_THRESHOLDS = [0, 80, 200, 380, 620, 950, 1380, 1920, 2600, 3450] as const;
+export const HORSE_ADOPT_COST = 300;
+export const TOOL_MASTERY_MAX_XP = 100;
 
 interface DailyOrderTemplate {
   giverNpcId: string;
@@ -486,10 +501,11 @@ export function isFurnitureWalkable(itemId: string): boolean {
   return itemId === 'furn_rug_rose' || itemId === 'furn_rug_blue';
 }
 
-export function getArtisanKindForRecipe(recipeId: string): 'furnace' | 'mayo' | 'cheese' | 'jam' | 'coffee_maker' {
+export function getArtisanKindForRecipe(recipeId: string): 'furnace' | 'mayo' | 'cheese' | 'jam' | 'coffee_maker' | 'loom' {
   if (recipeId.startsWith('smelt_')) return 'furnace';
   if (recipeId.startsWith('make_mayo')) return 'mayo';
   if (recipeId.startsWith('make_cheese')) return 'cheese';
+  if (recipeId.startsWith('make_yarn')) return 'loom';
   if (recipeId.startsWith('brew_coffee')) return 'coffee_maker';
   return 'jam';
 }
@@ -518,6 +534,18 @@ export function getToolTargetTiles(dir: Direction, tx: number, ty: number, level
       [tx + dx * 3, ty + dy * 3],
       [tx + dx * 4, ty + dy * 4],
     ];
+  }
+  if (level >= 4) {
+    // Level 4 (Mystrile): 3x5 sweeping Harvest Moon mastery!
+    const out: [number, number][] = [];
+    const perpX = dy !== 0 ? 1 : 0;
+    const perpY = dx !== 0 ? 1 : 0;
+    for (let step = 0; step < 5; step++) {
+      for (let side = -1; side <= 1; side++) {
+        out.push([tx + dx * step + perpX * side, ty + dy * step + perpY * side]);
+      }
+    }
+    return out;
   }
   // Level 3 (Emas): 3x3 area centered 1 tile ahead of (tx, ty)
   const cx = tx + dx;
@@ -839,6 +867,57 @@ export function generateArtifactSpots(rng = Math.random): Record<string, string>
   return spots;
 }
 
+function createDefaultToolXp(): Record<UpgradeableToolId, number> {
+  return { hoe: 0, watering_can: 0, axe: 0, pickaxe: 0 };
+}
+
+function createInitialHorseState(): HorseState {
+  return {
+    owned: false,
+    name: 'Bayu',
+    hearts: 1,
+    daysOld: 0,
+    isAdult: false,
+    brushedToday: false,
+    tx: 19,
+    ty: 7,
+    map: 'farm',
+  };
+}
+
+function createInitialIncubatorState(): IncubatorState {
+  return { active: false, daysLeft: 0 };
+}
+
+function createInitialSpritesState(): Record<SpriteId, HarvestSpriteState> {
+  return {
+    biru: { id: 'biru', points: 40, skillXp: 0, skillLevel: 1, contractDays: 0, giftedToday: false, tx: 10, ty: 14 },
+    hijau: { id: 'hijau', points: 40, skillXp: 0, skillLevel: 1, contractDays: 0, giftedToday: false, tx: 12, ty: 15 },
+    merah: { id: 'merah', points: 40, skillXp: 0, skillLevel: 1, contractDays: 0, giftedToday: false, tx: 22, ty: 8 },
+  };
+}
+
+function createInitialStoryState(): StoryState {
+  return {
+    chapter: 1,
+    prologSeen: false,
+    seenCutscenes: [],
+    completedChapters: [],
+    lightsLit: [],
+    visitedForest: false,
+    visitedIsland: false,
+    visitedLighthouse: false,
+    foundLanternCrystal: false,
+    epilogueUnlocked: false,
+    choiceNotes: [],
+  };
+}
+
+export function getDesiredMaxEnergy(world: WorldState): number {
+  const pbCount = Array.isArray(world.powerBerries) ? world.powerBerries.length : 0;
+  return 100 + (world.couple?.married ? 15 : 0) + (world.picnicGazeboUnlocked ? 10 : 0) + pbCount * 15;
+}
+
 export function createPlayer(id: string, name: string, avatar: string, slotOffset = 0): PlayerProfile {
   return {
     id,
@@ -851,6 +930,8 @@ export function createPlayer(id: string, name: string, avatar: string, slotOffse
     moving: false,
     energy: 100,
     maxEnergy: 100,
+    fatigue: 0,
+    ridingHorse: false,
     hp: 100,
     maxHp: 100,
     waterLevel: 20,
@@ -858,6 +939,7 @@ export function createPlayer(id: string, name: string, avatar: string, slotOffse
     selectedSlot: 0,
     inventory: createStarterInventory(),
     toolLevels: createDefaultToolLevels(),
+    toolXp: createDefaultToolXp(),
     skills: createDefaultSkills(),
     rings: [null, null],
     inBed: false,
@@ -905,7 +987,7 @@ export function createInitialWorld(hostId: string, hostName: string, hostAvatar:
   const mineMonsters = generateMineMonsters(1, mineNodes);
 
   return {
-    version: 6,
+    version: 7,
     villageName: 'Our Village',
     day: 1,
     year: 1,
@@ -923,6 +1005,18 @@ export function createInitialWorld(hostId: string, hostName: string, hostAvatar:
     beeHouses: {},
     chests: {},
     animals: [],
+    horse: createInitialHorseState(),
+    incubator: createInitialIncubatorState(),
+    sprites: createInitialSpritesState(),
+    story: createInitialStoryState(),
+    powerBerries: [],
+    totalTilesTilled: 0,
+    goddessOfferings: 0,
+    goddessOfferedToday: false,
+    tvOwnedItems: [],
+    tvPendingOrders: [],
+    tvUnlockedRecipes: [],
+    chickenSumoWon: false,
     mineFloor: 1,
     maxMineFloorUnlocked: 1,
     mineNodes,
@@ -988,6 +1082,52 @@ export function migrateWorldState(world: WorldState): WorldState {
   if (!world.beeHouses) world.beeHouses = {};
   if (!world.chests) world.chests = {};
   if (!Array.isArray(world.animals)) world.animals = [];
+  for (const ani of world.animals) {
+    if (typeof ani.daysOld !== 'number') ani.daysOld = 2;
+    if (typeof ani.isAdult !== 'boolean') ani.isAdult = true;
+    if (typeof ani.fedToday !== 'boolean') ani.fedToday = true;
+    if (typeof ani.brushedToday !== 'boolean') ani.brushedToday = false;
+    if (typeof ani.grazingOutside !== 'boolean') ani.grazingOutside = false;
+    if (typeof ani.isChampion !== 'boolean') ani.isChampion = false;
+    if (typeof ani.woolCooldown !== 'number') ani.woolCooldown = 0;
+  }
+  if (!world.horse) {
+    world.horse = createInitialHorseState();
+  }
+  if (!world.incubator) {
+    world.incubator = createInitialIncubatorState();
+  }
+  if (!world.sprites) {
+    world.sprites = createInitialSpritesState();
+  } else {
+    const defSprites = createInitialSpritesState();
+    for (const sid of ['biru', 'hijau', 'merah'] as SpriteId[]) {
+      if (!world.sprites[sid]) world.sprites[sid] = defSprites[sid];
+    }
+  }
+  if (!world.story) {
+    world.story = createInitialStoryState();
+    // Pre-sync progress for migrated v1-v6 veterans so they aren't forced back to zero
+    if (world.forestUnlocked) world.story.visitedForest = true;
+    if (world.boatRepaired) world.story.visitedIsland = true;
+    if (world.sunsetLighthouseDoneDay) world.story.visitedLighthouse = true;
+    if ((world.bossDefeatedFloors || []).length > 0) world.story.foundLanternCrystal = true;
+  } else {
+    if (!Array.isArray(world.story.seenCutscenes)) world.story.seenCutscenes = [];
+    if (!Array.isArray(world.story.completedChapters)) world.story.completedChapters = [];
+    if (!Array.isArray(world.story.lightsLit)) world.story.lightsLit = [];
+    if (!Array.isArray(world.story.choiceNotes)) world.story.choiceNotes = [];
+    if (typeof world.story.chapter !== 'number' || world.story.chapter < 1) world.story.chapter = 1;
+  }
+  if (!Array.isArray(world.powerBerries)) world.powerBerries = [];
+  if (typeof world.totalTilesTilled !== 'number') world.totalTilesTilled = 0;
+  if (typeof world.goddessOfferings !== 'number') world.goddessOfferings = 0;
+  if (typeof world.goddessOfferedToday !== 'boolean') world.goddessOfferedToday = false;
+  if (!Array.isArray(world.tvOwnedItems)) world.tvOwnedItems = [];
+  if (!Array.isArray(world.tvPendingOrders)) world.tvPendingOrders = [];
+  if (!Array.isArray(world.tvUnlockedRecipes)) world.tvUnlockedRecipes = [];
+  if (typeof world.chickenSumoWon !== 'boolean') world.chickenSumoWon = false;
+
   if (typeof world.mineFloor !== 'number' || world.mineFloor < 1 || world.mineFloor > MAX_MINE_FLOOR) world.mineFloor = 1;
   if (typeof world.maxMineFloorUnlocked !== 'number' || world.maxMineFloorUnlocked < world.mineFloor) {
     world.maxMineFloorUnlocked = Math.max(1, world.mineFloor);
@@ -1080,8 +1220,9 @@ export function migrateWorldState(world: WorldState): WorldState {
   }
 
   const desiredBagSize = world.extraBagUnlocked ? EXTRA_INVENTORY_SIZE : INVENTORY_SIZE;
+  const desiredMaxEnergy = getDesiredMaxEnergy(world);
 
-  // Ensure every player from older saves gets fishing_rod, sword_wood, skills, rings, bag slots, HP, toolLevels & maxEnergy bonuses
+  // Ensure every player from older saves gets fishing_rod, sword_wood, skills, rings, bag slots, HP, toolLevels, toolXp, fatigue & maxEnergy bonuses
   for (const p of Object.values(world.players || {})) {
     while (p.inventory.length < desiredBagSize) {
       p.inventory.push(null);
@@ -1100,6 +1241,15 @@ export function migrateWorldState(world: WorldState): WorldState {
         if (typeof p.toolLevels[k] !== 'number') p.toolLevels[k] = 0;
       }
     }
+    if (!p.toolXp) {
+      p.toolXp = createDefaultToolXp();
+    } else {
+      for (const k of ['hoe', 'watering_can', 'axe', 'pickaxe'] as UpgradeableToolId[]) {
+        if (typeof p.toolXp[k] !== 'number') p.toolXp[k] = 0;
+      }
+    }
+    if (typeof p.fatigue !== 'number') p.fatigue = 0;
+    if (typeof p.ridingHorse !== 'boolean') p.ridingHorse = false;
     if (!p.skills) {
       p.skills = createDefaultSkills();
     } else {
@@ -1114,13 +1264,12 @@ export function migrateWorldState(world: WorldState): WorldState {
     const desiredMaxHp = 100 + (combatLv - 1) * 10;
     if (typeof p.maxHp !== 'number' || p.maxHp < desiredMaxHp) p.maxHp = desiredMaxHp;
     if (typeof p.hp !== 'number' || p.hp <= 0) p.hp = p.maxHp;
-    const desiredMaxWater = WATERING_CAP_BY_LEVEL[Math.min(3, Math.max(0, p.toolLevels.watering_can))];
+    const desiredMaxWater = WATERING_CAP_BY_LEVEL[Math.min(4, Math.max(0, p.toolLevels.watering_can))];
     if (p.maxWater < desiredMaxWater) p.maxWater = desiredMaxWater;
-    const desiredMaxEnergy = 100 + (world.couple.married ? 15 : 0) + (world.picnicGazeboUnlocked ? 10 : 0);
     if (p.maxEnergy < desiredMaxEnergy) p.maxEnergy = desiredMaxEnergy;
   }
 
-  world.version = 6;
+  world.version = 7;
   return world;
 }
 
@@ -1134,6 +1283,8 @@ export function ensurePlayerInWorld(world: WorldState, id: string, name: string,
       addItem(existing, 'sword_wood', 1);
     }
     if (!existing.toolLevels) existing.toolLevels = createDefaultToolLevels();
+    if (!existing.toolXp) existing.toolXp = createDefaultToolXp();
+    if (typeof existing.fatigue !== 'number') existing.fatigue = 0;
     if (!existing.skills) existing.skills = createDefaultSkills();
     if (typeof existing.maxHp !== 'number') existing.maxHp = 100;
     if (typeof existing.hp !== 'number') existing.hp = existing.maxHp;
@@ -1141,7 +1292,7 @@ export function ensurePlayerInWorld(world: WorldState, id: string, name: string,
   }
   const offset = Object.keys(world.players).length % 2 === 0 ? 0 : 1;
   const p = createPlayer(id, name, avatar, offset);
-  const desiredMaxEnergy = 100 + (world.couple?.married ? 15 : 0) + (world.picnicGazeboUnlocked ? 10 : 0);
+  const desiredMaxEnergy = getDesiredMaxEnergy(world);
   p.maxEnergy = desiredMaxEnergy;
   p.energy = desiredMaxEnergy;
   world.players[id] = p;
@@ -1382,14 +1533,20 @@ export function catchFish(
   const lvUp = addSkillXp(player, 'fishing', xpGain);
   world.totalFishCaught = (world.totalFishCaught || 0) + 1;
   addMemory(world, 'first_fish', '🎣', 'Menangkap Ikan Pertama Berdua');
+  let pbNote = '';
   if (fish.location === 'ocean') {
     addMemory(world, 'first_ocean_fish', '🦑', 'Memancing Ikan Laut di Pantai Selatan');
+    if (world.totalFishCaught >= 6 || rng() < 0.16) {
+      if (grantPowerBerry(world, 'pb_fishing')) {
+        pbNote = ' + 🍓 POWER BERRY Ombak Laut (+15 Max⚡)!';
+      }
+    }
   }
   syncStoryQuestProgress(world);
   const qTag = getQualityLabel(quality);
   return {
     ok: true,
-    message: lvUp || `🎣 Berhasil memancing ${fish.name}${qTag}! (+${xpGain} XP) ✨`,
+    message: `${lvUp || `🎣 Berhasil memancing ${fish.name}${qTag}! (+${xpGain} XP) ✨`}${pbNote}`,
     sfx: 'catch',
     effect: { kind: 'sparkle', map: player.map, tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE) },
     worldChanged: true,
@@ -1527,6 +1684,7 @@ export function buyAnimal(world: WorldState, playerId: string, kind: AnimalKind,
     chicken: ['Ciko', 'Koko', 'Piko', 'Mimi'],
     cow: ['Momo', 'Susu', 'Bubu', 'Lala'],
     pig: ['Pigi', 'Babi', 'Gembul', 'Truf'],
+    sheep: ['Woli', 'Kapas', 'Awan', 'Bulu'],
   };
   const fallback = defaultNames[kind][world.animals.length % defaultNames[kind].length];
   const cleanName = (rawName || '').trim().slice(0, 14) || fallback;
@@ -1540,13 +1698,20 @@ export function buyAnimal(world: WorldState, playerId: string, kind: AnimalKind,
     productReady: false,
     tx: spawnTx,
     ty: spawnTy,
+    daysOld: 2,
+    isAdult: true,
+    fedToday: true,
+    brushedToday: false,
+    grazingOutside: false,
+    isChampion: false,
+    woolCooldown: 0,
   };
   world.animals.push(animal);
   addMemory(world, 'first_animal', '🐄', `Hewan Ternak Pertama: ${cleanName}`);
 
   return {
     ok: true,
-    message: `🎉 ${cleanName} (${def.name}) kini tinggal di padang rumput Kebun Kita! (-${def.price}g)`,
+    message: `🎉 ${def.name} "${cleanName}" kini tinggal di Kebun Kita! Elus & sikat setiap hari ya (-${def.price}g)`,
     sfx: 'coin',
     effect: { kind: 'heart', map: 'farm', tx: spawnTx, ty: spawnTy },
     worldChanged: true,
@@ -1564,24 +1729,31 @@ export function petAnimal(world: WorldState, playerId: string, animalId: string,
 
   let collectedMsg = '';
   let lvUp: string | null = null;
-  if (animal.productReady && def) {
+  if (animal.productReady && animal.isAdult !== false && def) {
     const prodDef = ITEM_BY_ID[def.productId];
-    const q = rollItemQuality(getSkillLevel(player, 'farming') + Math.floor(animal.hearts / 2), false, rng);
+    // Champion animals (winner of Chicken Sumo or 5-heart full mastery!) guarantee 🌟 Gold Quality!
+    const q: ItemQuality = animal.isChampion
+      ? 2
+      : rollItemQuality(getSkillLevel(player, 'farming') + Math.floor(animal.hearts / 2), false, rng);
     if (!addItem(player, def.productId, 1, q)) {
       return { ok: false, message: `Tas penuh! Kosongkan dulu untuk mengambil ${prodDef?.name || 'hasil ternak'}.`, sfx: 'ui_no' };
     }
     animal.productReady = false;
+    if (animal.kind === 'sheep') {
+      animal.woolCooldown = 2; // Regrows wool every 2 days like Harvest Moon!
+    }
     lvUp = addSkillXp(player, 'farming', 12);
-    collectedMsg = ` & memanen 1× ${prodDef?.name || 'hasil ternak'}${getQualityLabel(q)}`;
+    collectedMsg = ` & memanen 1× ${prodDef?.name || 'hasil ternak'}${getQualityLabel(q)}${animal.isChampion ? ' 🏆' : ''}`;
   }
 
   if (!animal.pettedToday) {
     animal.pettedToday = true;
     animal.hearts = Math.min(5, animal.hearts + 1);
     const petLvUp = addSkillXp(player, 'farming', 5);
+    const growthHint = animal.isAdult === false ? ` (Anak · ${Math.max(1, 2 - (animal.daysOld || 0))}h lagi dewasa)` : '';
     return {
       ok: true,
-      message: lvUp || petLvUp || `💕 Mengelus ${animal.name}${collectedMsg}! (${animal.hearts}/5 ❤️)`,
+      message: lvUp || petLvUp || `💕 Mengelus ${animal.name}${collectedMsg}! (${animal.hearts}/5 ❤️)${growthHint}`,
       sfx: collectedMsg ? 'harvest' : 'emote',
       effect: { kind: collectedMsg ? 'sparkle' : 'heart', map: 'farm', tx: animal.tx, ty: animal.ty },
       worldChanged: true,
@@ -1598,9 +1770,10 @@ export function petAnimal(world: WorldState, playerId: string, animalId: string,
     };
   }
 
+  const stageNote = animal.isAdult === false ? ' (masih tumbuh 🐣)' : '';
   return {
     ok: true,
-    message: `${animal.name} tampak senang & sehat hari ini! (${animal.hearts}/5 ❤️)`,
+    message: `${animal.name} tampak senang & sehat hari ini!${stageNote} (${animal.hearts}/5 ❤️)`,
     sfx: 'emote',
     effect: { kind: 'heart', map: 'farm', tx: animal.tx, ty: animal.ty },
     worldChanged: false,
@@ -1792,6 +1965,12 @@ export function attackMineMonsters(
           } else {
             world.gold += 150;
             bonusTxt = ' & +150g!';
+          }
+          if (!world.story.foundLanternCrystal) {
+            world.story.foundLanternCrystal = true;
+            addItem(player, 'lantern_crystal', 1);
+            addMemory(world, 'found_crystal', '💎', 'Menemukan Kristal Lentera Purba Kakek di Gua!');
+            bonusTxt += ' + 💎 KRISTAL LENTERA PURBA!';
           }
         } else if (rng() < 0.25 + (combatLv - 1) * 0.04 + luckBonus) {
           const extra = world.mineFloor >= 9 ? 'ore_iridium' : world.mineFloor >= 6 ? 'ore_gold' : 'ore_copper';
@@ -2116,14 +2295,17 @@ export function healInOnsen(world: WorldState, playerId: string): ActionResult {
   migrateWorldState(world);
   const player = world.players[playerId];
   if (!player || player.map !== 'forest') return { ok: false };
-  if (player.energy >= player.maxEnergy && player.hp >= player.maxHp) {
+  const hasFatigue = (player.fatigue || 0) > 0;
+  if (player.energy >= player.maxEnergy && player.hp >= player.maxHp && !hasFatigue) {
     return { ok: false };
   }
   const partnerInForest = Object.values(world.players).some((p) => p.id !== playerId && p.map === 'forest');
-  const eGain = partnerInForest ? 12 : 8;
+  const eGain = partnerInForest ? 14 : 10;
   const hpGain = partnerInForest ? 18 : 12;
+  const fDrop = partnerInForest ? 45 : 35;
   player.energy = Math.min(player.maxEnergy, player.energy + eGain);
   player.hp = Math.min(player.maxHp, player.hp + hpGain);
+  player.fatigue = Math.max(0, (player.fatigue || 0) - fDrop);
   addMemory(world, 'first_onsen', '♨️', 'Berendam Hangat di Kolam Air Panas Hutan');
   return {
     ok: true,
@@ -2207,21 +2389,25 @@ export function upgradeTool(world: WorldState, playerId: string, toolId: Upgrade
   migrateWorldState(world);
 
   const cur = player.toolLevels[toolId] ?? 0;
-  if (cur >= 3) {
-    return { ok: false, message: 'Alat ini sudah mencapai tingkat Emas (maksimal)! ✨', sfx: 'ui_no' };
+  if (cur >= 4) {
+    return { ok: false, message: 'Alat ini sudah mencapai tingkat 💎 Mystrile (maksimal)! ✨', sfx: 'ui_no' };
   }
   const cost = TOOL_UPGRADE_COSTS[cur];
   const barDef = ITEM_BY_ID[cost.barId];
-  if (world.gold < cost.gold) {
-    return { ok: false, message: `Uang bersama kurang! Butuh ${cost.gold}g.`, sfx: 'ui_no' };
+  const masteryXp = player.toolXp?.[toolId] || 0;
+  const hasMasteryDiscount = masteryXp >= TOOL_MASTERY_MAX_XP;
+  const finalGold = hasMasteryDiscount ? Math.round(cost.gold * 0.8) : cost.gold;
+  if (world.gold < finalGold) {
+    return { ok: false, message: `Uang bersama kurang! Butuh ${finalGold}g.`, sfx: 'ui_no' };
   }
   if (countItem(player, cost.barId) < cost.barQty) {
     return { ok: false, message: `Butuh ${cost.barQty}× ${barDef?.name || cost.barId} di tasmu!`, sfx: 'ui_no' };
   }
 
-  world.gold -= cost.gold;
+  world.gold -= finalGold;
   removeItemById(player, cost.barId, cost.barQty);
   player.toolLevels[toolId] = cur + 1;
+  if (player.toolXp) player.toolXp[toolId] = 0;
 
   if (toolId === 'watering_can') {
     player.maxWater = WATERING_CAP_BY_LEVEL[cur + 1];
@@ -2234,7 +2420,7 @@ export function upgradeTool(world: WorldState, playerId: string, toolId: Upgrade
 
   return {
     ok: true,
-    message: `⚒️ ${toolDef?.name || toolId} di-upgrade ke tingkat ${tierName} (Lv.${cur + 1})! ✨`,
+    message: `⚒️ ${toolDef?.name || toolId} di-upgrade ke tingkat ${tierName} (Lv.${cur + 1})!${hasMasteryDiscount ? ' (Diskon Mastery -20%!)' : ''} ✨`,
     sfx: 'craft',
     worldChanged: true,
   };
@@ -2383,9 +2569,10 @@ export function celebrateWedding(world: WorldState, playerId: string): ActionRes
   world.couple.married = true;
   world.couple.marriedDay = world.day;
 
+  const newMaxE = getDesiredMaxEnergy(world);
   for (const p of Object.values(world.players)) {
-    p.maxEnergy = 115;
-    p.energy = 115;
+    p.maxEnergy = newMaxE;
+    p.energy = newMaxE;
   }
   for (const v of VILLAGERS) {
     addFriendshipPoints(world, v.id, 50);
@@ -2428,10 +2615,14 @@ export function completeFestival(world: WorldState, playerId: string, rawScore: 
     addFriendshipPoints(world, v.id, friendBoost);
   }
   addMemory(world, 'first_festival', '🎪', `Merayakan ${info.title}`);
+  let pbNote = '';
+  if (score >= 8 && grantPowerBerry(world, 'pb_festival')) {
+    pbNote = ' + 🍓 POWER BERRY Juara Festival (+15 Max⚡)!';
+  }
 
   return {
     ok: true,
-    message: `🎉 ${info.title} selesai! Skor ${score} → +${goldReward}g uang bersama & +${friendBoost}❤️ semua warga!`,
+    message: `🎉 ${info.title} selesai! Skor ${score} → +${goldReward}g uang bersama & +${friendBoost}❤️ semua warga!${pbNote}`,
     sfx: 'coin',
     effect: { kind: 'sparkle', map: player.map, tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE) },
     worldChanged: true,
@@ -2955,9 +3146,16 @@ export function interactAt(world: WorldState, playerId: string, mapId: MapId, tx
         placed.kind === 'mayo' ||
         placed.kind === 'cheese' ||
         placed.kind === 'jam' ||
-        placed.kind === 'coffee_maker')
+        placed.kind === 'coffee_maker' ||
+        placed.kind === 'loom')
     ) {
       return { ok: true, openModal: 'artisan', artisanKind: placed.kind, sfx: 'ui_ok' };
+    }
+    if (world.horse?.owned && world.horse.map === 'farm' && Math.abs(world.horse.tx - tx) <= 1 && Math.abs(world.horse.ty - ty) <= 1) {
+      if (world.horse.isAdult && !player.ridingHorse) {
+        return toggleRideHorse(world, playerId);
+      }
+      return brushHorse(world, playerId);
     }
     const animal = world.animals.find((a) => a.tx === tx && a.ty === ty);
     if (animal) {
@@ -2987,6 +3185,12 @@ export function interactAt(world: WorldState, playerId: string, mapId: MapId, tx
   }
 
   if (mapId === 'forest') {
+    // Classic Harvest Moon BTN easter egg: holding an Egg at Onsen boils it into Spa-Boiled Egg!
+    const heldSlot = player.inventory[player.selectedSlot];
+    const forestMap = getMapDef('forest', world);
+    if (heldSlot?.itemId === 'egg' && (forestMap.onsen?.[ty]?.[tx] || (tx >= 15 && tx <= 22 && ty >= 4 && ty <= 9))) {
+      return boilSpaEggAtOnsen(world, playerId);
+    }
     const picked = tryPickupForestForage(world, player, tx, ty, rng);
     if (picked) return picked;
   }
@@ -3034,6 +3238,10 @@ export function interactAt(world: WorldState, playerId: string, mapId: MapId, tx
     if (inter.kind === 'guild') return { ok: true, openModal: 'guild', sfx: 'ui_ok' };
     if (inter.kind === 'house_decor') return { ok: true, openModal: 'house_decor', sfx: 'ui_ok' };
     if (inter.kind === 'island_boat') return { ok: true, openModal: 'island_boat', sfx: 'ui_ok' };
+    if (inter.kind === 'tv') return { ok: true, openModal: 'tv', sfx: 'ui_ok' };
+    if (inter.kind === 'sprites_hut') return { ok: true, openModal: 'sprites', sfx: 'ui_ok' };
+    if (inter.kind === 'goddess_shrine') return { ok: true, openModal: 'goddess', sfx: 'ui_ok' };
+    if (inter.kind === 'story_book') return { ok: true, openModal: 'story', sfx: 'ui_ok' };
     if (inter.kind === 'lighthouse') return doLighthouseSunset(world, playerId);
     if (inter.kind === 'bed') return toggleSleep(world, playerId, !player.inBed);
     if (inter.kind === 'picnic') return doRomanticPicnic(world, playerId);
@@ -3061,6 +3269,9 @@ export function interactAt(world: WorldState, playerId: string, mapId: MapId, tx
       };
     }
     if (inter.kind === 'onsen') {
+      if (countItem(player, 'egg') > 0) {
+        return boilSpaEggAtOnsen(world, playerId);
+      }
       return {
         ok: true,
         sfx: 'ui_ok',
@@ -3172,7 +3383,8 @@ export function useActiveItemAt(
         placed.kind === 'mayo' ||
         placed.kind === 'cheese' ||
         placed.kind === 'jam' ||
-        placed.kind === 'coffee_maker') &&
+        placed.kind === 'coffee_maker' ||
+        placed.kind === 'loom') &&
       item?.id !== 'axe' &&
       item?.id !== 'pickaxe'
     ) {
@@ -3335,16 +3547,23 @@ export function useActiveItemAt(
       }
       const miningLv = getSkillLevel(player, 'mining');
       const eCost = miningLv >= 4 ? 1 : 2;
-      if (player.energy < eCost) {
-        return { ok: false, message: 'Energi habis! Makan bekal dulu sebelum menambang.', sfx: 'ui_no' };
+      const spend = consumeEnergyWithFatigue(world, player, eCost);
+      if (!spend.ok) {
+        return { ok: false, message: spend.message || 'Terlalu lelah! Makan bekal atau berendam di Onsen.', sfx: 'ui_no' };
       }
-      player.energy -= eCost;
+      addToolXp(player, 'pickaxe', 7);
       const power = 1 + (player.toolLevels?.pickaxe || 0);
       node.hp -= power;
       if (node.hp <= 0) {
         delete world.mineNodes[key];
         world.totalMined = (world.totalMined || 0) + 1;
         addMemory(world, 'first_mine', '⛏️', 'Menambang Bijih Pertama di Gua Tambang');
+        let minePbNote = '';
+        if (world.mineFloor >= 4 && !world.powerBerries.includes('pb_mine_floor') && (world.totalMined >= 15 || rng() < 0.14)) {
+          if (grantPowerBerry(world, 'pb_mine_floor')) {
+            minePbNote = ' + 🍓 POWER BERRY Batu Dalam (+15 Max⚡)!';
+          }
+        }
 
         const bonusOre = miningLv >= 3 && rng() < 0.15 ? 1 : 0;
         let stairFound = false;
@@ -3355,7 +3574,7 @@ export function useActiveItemAt(
             stairFound = true;
           }
         }
-        const stairTxt = stairFound ? ' 🪜 Tangga Turun ditemukan!' : '';
+        const stairTxt = `${stairFound ? ' 🪜 Tangga Turun ditemukan!' : ''}${minePbNote}`;
 
         if (node.kind === 'copper') {
           addItem(player, 'ore_copper', 2 + bonusOre);
@@ -3587,8 +3806,9 @@ export function useActiveItemAt(
       }
       return { ok: false };
     }
-    if (player.energy < 2) return { ok: false, message: 'Energi habis! Makan bekal atau tidur dulu.', sfx: 'ui_no' };
-    player.energy -= 2;
+    const spend = consumeEnergyWithFatigue(world, player, 2);
+    if (!spend.ok) return { ok: false, message: spend.message || 'Terlalu lelah! Makan bekal, ke Onsen, atau tidur dulu.', sfx: 'ui_no' };
+    addToolXp(player, 'hoe', 6 * validTargets.length);
     for (const [cx, cy] of validTargets) {
       plotsMap[tileKey(cx, cy)] = {
         tilled: true,
@@ -3598,12 +3818,22 @@ export function useActiveItemAt(
         ripe: false,
       };
     }
+    world.totalTilesTilled = (world.totalTilesTilled || 0) + validTargets.length;
+    let pbNote = '';
+    if (!world.powerBerries.includes('pb_hoe_lucky') && (world.totalTilesTilled >= 20 || (world.totalTilesTilled >= 10 && rng() < 0.05))) {
+      if (grantPowerBerry(world, 'pb_hoe_lucky')) {
+        pbNote = ' 🍓 Menemukan POWER BERRY Tanah Subur (+15 Max⚡)!';
+      }
+    }
     const lvUp = addSkillXp(player, 'farming', validTargets.length * 2);
+    const warnTxt = spend.fatigueWarn ? ` ${spend.fatigueWarn}` : '';
     return {
       ok: true,
-      message: lvUp || (validTargets.length > 1 ? `Mencangkul ${validTargets.length} petak sekaligus! ✨` : undefined),
-      sfx: 'hoe',
-      effect: { kind: 'dirt', map: mapId, tx, ty },
+      message: (lvUp || (validTargets.length > 1 ? `Mencangkul ${validTargets.length} petak sekaligus! ✨` : '') || pbNote || warnTxt).trim()
+        ? `${lvUp || (validTargets.length > 1 ? `Mencangkul ${validTargets.length} petak sekaligus! ✨` : '')}${pbNote}${warnTxt}`.trim()
+        : undefined,
+      sfx: pbNote ? 'catch' : 'hoe',
+      effect: { kind: pbNote ? 'sparkle' : 'dirt', map: mapId, tx, ty, text: pbNote ? '🍓 Power Berry!' : undefined },
       worldChanged: true,
     };
   }
@@ -3616,8 +3846,9 @@ export function useActiveItemAt(
       return { ok: false, message: 'Cangkul tanah dulu sebelum menyiram.', sfx: 'ui_no' };
     }
     if (player.waterLevel <= 0) return { ok: false, message: 'Air habis! Isi ulang di kolam, bak air, atau sumur desa 💧', sfx: 'ui_no' };
-    if (player.energy < 1) return { ok: false, message: 'Energi habis! Istirahat atau makan dulu.', sfx: 'ui_no' };
-    player.energy -= 1;
+    const spend = consumeEnergyWithFatigue(world, player, 1);
+    if (!spend.ok) return { ok: false, message: spend.message || 'Terlalu lelah! Istirahat atau makan dulu.', sfx: 'ui_no' };
+    addToolXp(player, 'watering_can', 5 * Math.max(1, tilledTargets.length));
 
     let wateredCount = 0;
     for (const [cx, cy] of tilledTargets) {
@@ -3637,7 +3868,7 @@ export function useActiveItemAt(
     const lvUp = addSkillXp(player, 'farming', Math.max(1, wateredCount) * 2);
     return {
       ok: true,
-      message: lvUp || (wateredCount > 1 ? `Menyiram ${wateredCount} petak sekaligus! 💧✨` : undefined),
+      message: lvUp || (wateredCount > 1 ? `Menyiram ${wateredCount} petak sekaligus! 💧✨` : spend.fatigueWarn || undefined),
       sfx: 'water',
       effect: { kind: 'water', map: mapId, tx, ty },
       worldChanged: true,
@@ -3646,8 +3877,9 @@ export function useActiveItemAt(
 
   if (item.id === 'axe' && mapId === 'farm') {
     if (!obs || (obs.kind !== 'tree' && obs.kind !== 'stump')) return { ok: false };
-    if (player.energy < 3) return { ok: false, message: 'Energi tidak cukup untuk menebang.', sfx: 'ui_no' };
-    player.energy -= 3;
+    const spend = consumeEnergyWithFatigue(world, player, 3);
+    if (!spend.ok) return { ok: false, message: spend.message || 'Terlalu lelah untuk menebang.', sfx: 'ui_no' };
+    addToolXp(player, 'axe', 8);
     obs.hp -= 1 + (player.toolLevels?.axe || 0);
     if (obs.hp <= 0) {
       const fLv = getSkillLevel(player, 'foraging');
@@ -3659,13 +3891,14 @@ export function useActiveItemAt(
       const lvUp = addSkillXp(player, 'foraging', 8);
       return { ok: true, message: lvUp || `+${yieldWood} Kayu 🪵`, sfx: 'chop', effect: { kind: 'wood', map: 'farm', tx, ty }, worldChanged: true };
     }
-    return { ok: true, sfx: 'chop', effect: { kind: 'wood', map: 'farm', tx, ty }, worldChanged: true };
+    return { ok: true, message: spend.fatigueWarn || undefined, sfx: 'chop', effect: { kind: 'wood', map: 'farm', tx, ty }, worldChanged: true };
   }
 
   if (item.id === 'pickaxe') {
     if (mapId === 'farm' && obs?.kind === 'rock') {
-      if (player.energy < 3) return { ok: false, message: 'Energi tidak cukup untuk memecah batu.', sfx: 'ui_no' };
-      player.energy -= 3;
+      const spend = consumeEnergyWithFatigue(world, player, 3);
+      if (!spend.ok) return { ok: false, message: spend.message || 'Terlalu lelah untuk memecah batu.', sfx: 'ui_no' };
+      addToolXp(player, 'pickaxe', 8);
       obs.hp -= 1 + (player.toolLevels?.pickaxe || 0);
       if (obs.hp <= 0) {
         delete world.obstacles[key];
@@ -3673,7 +3906,7 @@ export function useActiveItemAt(
         const lvUp = addSkillXp(player, 'mining', 5);
         return { ok: true, message: lvUp || '+2 Batu 🪨', sfx: 'chop', effect: { kind: 'stone', map: 'farm', tx, ty }, worldChanged: true };
       }
-      return { ok: true, sfx: 'chop', effect: { kind: 'stone', map: 'farm', tx, ty }, worldChanged: true };
+      return { ok: true, message: spend.fatigueWarn || undefined, sfx: 'chop', effect: { kind: 'stone', map: 'farm', tx, ty }, worldChanged: true };
     }
     if (plot && plot.tilled && !plot.cropId) {
       delete plotsMap[key];
@@ -3684,12 +3917,13 @@ export function useActiveItemAt(
 
   if (item.id === 'sickle' && mapId === 'farm') {
     if (obs?.kind === 'weed') {
-      if (player.energy < 1) return { ok: false, message: 'Energi habis!', sfx: 'ui_no' };
-      player.energy -= 1;
+      const spend = consumeEnergyWithFatigue(world, player, 1);
+      if (!spend.ok) return { ok: false, message: spend.message || 'Terlalu lelah!', sfx: 'ui_no' };
       delete world.obstacles[key];
       addItem(player, 'fiber', 1);
+      addItem(player, 'fodder', 1);
       const lvUp = addSkillXp(player, 'foraging', 3);
-      let msg = '+1 Serat Rumput 🌿';
+      let msg = '+1 Serat Rumput & +1 Pakan Jerami 🌾';
       if (rng() < 0.3) {
         const seasonalSeed =
           world.season === 'Musim Panas'
@@ -3702,7 +3936,7 @@ export function useActiveItemAt(
                   ? 'seed_lobak'
                   : 'seed_tulip';
         addItem(player, seasonalSeed, 1);
-        msg = `Dapat Serat & 1 ${ITEM_BY_ID[seasonalSeed].name} gratis! 🌱`;
+        msg = `Dapat Serat, Pakan Jerami & 1 ${ITEM_BY_ID[seasonalSeed].name} gratis! 🌱`;
       }
       return { ok: true, message: lvUp || msg, sfx: 'grass', effect: { kind: 'leaf', map: 'farm', tx, ty }, worldChanged: true };
     }
@@ -3755,23 +3989,29 @@ export function eatSlot(world: WorldState, playerId: string, slotIndex: number):
   const isCoffee = def.id === 'coffee_cup';
   const needEnergy = player.energy < player.maxEnergy;
   const needHp = player.hp < player.maxHp;
-  if (!needEnergy && !needHp && !isCoffee) {
+  const needFatigue = (player.fatigue || 0) > 0;
+  if (!needEnergy && !needHp && !needFatigue && !isCoffee) {
     return { ok: false, message: 'Energi & HP-mu sudah penuh!', sfx: 'ui_no' };
   }
   const q: ItemQuality = slot.quality || 0;
   const qMult = q === 2 ? 1.4 : q === 1 ? 1.2 : 1;
+  const tvSeasoningMult = world.tvOwnedItems?.includes('tv_seasoning') && def.id.startsWith('dish_') ? 1.25 : 1;
   if (!removeItemFromSlot(player, slotIndex, 1)) return { ok: false };
   const beforeE = player.energy;
   const beforeHp = player.hp;
-  const eAdd = Math.round((def.energyRestore || 0) * qMult);
-  const hpAdd = Math.round((def.hpRestore ?? Math.round((def.energyRestore || 0) * 0.5)) * qMult);
+  const beforeF = player.fatigue || 0;
+  const eAdd = Math.round((def.energyRestore || 0) * qMult * tvSeasoningMult);
+  const hpAdd = Math.round((def.hpRestore ?? Math.round((def.energyRestore || 0) * 0.5)) * qMult * tvSeasoningMult);
   player.energy = Math.min(player.maxEnergy, player.energy + eAdd);
   player.hp = Math.min(player.maxHp, player.hp + hpAdd);
+  const fClear = def.id === 'spa_egg' || def.id === 'dish_ramen_onsen' ? 100 : Math.max(15, Math.round(eAdd * 0.6));
+  player.fatigue = Math.max(0, beforeF - fClear);
   const gainedE = player.energy - beforeE;
   const gainedHp = player.hp - beforeHp;
   const parts: string[] = [];
   if (gainedE > 0) parts.push(`+${gainedE}⚡`);
   if (gainedHp > 0) parts.push(`+${gainedHp}❤️`);
+  if (beforeF > player.fatigue) parts.push(`-${beforeF - player.fatigue}😓`);
   if (isCoffee) {
     player.coffeeBuffDay = world.day;
     player.coffeeBuffUntil = world.minutes + 360;
@@ -3963,17 +4203,18 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
     if (world.beeHouses[k]?.readyItem) honeyReadyCount++;
   }
 
-  // 2. Process shipping bin (supports quality-tagged keys itemId@q1 / itemId@q2)
+  // 2. Process shipping bin (supports quality-tagged keys itemId@q1 / itemId@q2 + TV Basket +12%!)
   const entries: ShippingEntry[] = [];
   let totalGold = 0;
   let shippedCount = 0;
+  const basketMult = world.tvOwnedItems?.includes('tv_basket') ? 1.12 : 1;
   for (const [rawKey, qty] of Object.entries(world.shippingBin)) {
     if (qty <= 0) continue;
     const [itemId, qPart] = rawKey.split('@q');
     const quality: ItemQuality = qPart === '2' ? 2 : qPart === '1' ? 1 : 0;
     const def = ITEM_BY_ID[itemId];
     if (!def) continue;
-    const unitPrice = getItemSellPrice(itemId, quality);
+    const unitPrice = Math.round(getItemSellPrice(itemId, quality) * basketMult);
     entries.push({ itemId, qty, unitPrice, quality });
     totalGold += unitPrice * qty;
     shippedCount += qty;
@@ -3991,6 +4232,7 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
   world.minutes = START_MINUTES;
   const petWasPetted = world.catPettedToday;
   world.catPettedToday = false;
+  world.goddessOfferedToday = false;
 
   // Clear out-of-season Farm crops on season transition (Greenhouse & Island crops NEVER wither!)
   if (seasonChanged) {
@@ -4021,18 +4263,106 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
   }
   applySprinklers(world);
 
-  // 4. Reset NPC daily talk/gift, refresh daily quests, animals, mine, beach, forest, island & artifacts!
+  // 3b. 📺 Deliver pending TV Shopping orders to Kotak Pos / perks!
+  const tvDeliveredNames: string[] = [];
+  if (Array.isArray(world.tvPendingOrders) && world.tvPendingOrders.length > 0) {
+    const remaining: typeof world.tvPendingOrders = [];
+    for (const order of world.tvPendingOrders) {
+      if (order.arriveDay <= world.day) {
+        if (!world.tvOwnedItems.includes(order.itemId)) {
+          world.tvOwnedItems.push(order.itemId);
+        }
+        if (order.itemId === 'tv_power_berry') {
+          grantPowerBerry(world, 'pb_tv_shop');
+        }
+        tvDeliveredNames.push(order.name);
+      } else {
+        remaining.push(order);
+      }
+    }
+    world.tvPendingOrders = remaining;
+  }
+
+  // 4. Reset NPC daily talk/gift, refresh daily quests, animals, horse, incubator, Harvest Sprites, mine & forage!
   for (const fr of Object.values(world.friendships)) {
     fr.talkedToday = false;
     fr.giftedToday = false;
   }
+
+  // 4a. Advance Horse growth (Pony -> Adult after 3 days!)
+  let horseGrewNote = '';
+  if (world.horse?.owned) {
+    world.horse.brushedToday = false;
+    world.horse.daysOld = (world.horse.daysOld || 0) + 1;
+    if (!world.horse.isAdult && world.horse.daysOld >= 3) {
+      world.horse.isAdult = true;
+      addMemory(world, 'horse_adult', '🐎', `${world.horse.name} Tumbuh Menjadi Kuda Dewasa!`);
+      horseGrewNote = `🐎 ${world.horse.name} kini tumbuh dewasa dan siap ditunggangi keliling desa!`;
+    }
+  }
+
+  // 4b. Advance Egg Incubator (2 days -> hatches free baby chick!)
+  let hatchNote = '';
+  if (world.incubator?.active) {
+    world.incubator.daysLeft = Math.max(0, (world.incubator.daysLeft || 1) - 1);
+    if (world.incubator.daysLeft <= 0) {
+      world.incubator.active = false;
+      if (world.animals.length < MAX_ANIMALS) {
+        const chickName = world.incubator.chickName || `Ciko${world.animals.length + 1}`;
+        world.animals.push({
+          id: `ani_hatch_${world.day}_${world.animals.length}`,
+          kind: 'chicken',
+          name: chickName,
+          hearts: 2,
+          pettedToday: false,
+          productReady: false,
+          tx: 21 + (world.animals.length % 5),
+          ty: 8 + Math.floor(world.animals.length / 5),
+          daysOld: 0,
+          isAdult: false,
+          fedToday: true,
+          brushedToday: false,
+          grazingOutside: false,
+          isChampion: false,
+          woolCooldown: 0,
+        });
+        addMemory(world, 'first_hatch', '🐣', `Menetaskan Anak Ayam "${chickName}" di Inkubator!`);
+        hatchNote = `🐣 Telur di Inkubator menetas! Selamat datang anak ayam "${chickName}"!`;
+      }
+      world.incubator.chickName = undefined;
+    }
+  }
+
+  // 4c. Advance Livestock (grow baby -> adult in 2 days, check feeding/grazing, wool regrow, champion perk)
   let animalProduced = 0;
   for (const ani of world.animals) {
     ani.pettedToday = false;
-    const ready = ani.kind === 'pig' ? world.weather === 'cerah' : true;
-    ani.productReady = ready;
-    if (ready) animalProduced++;
+    ani.brushedToday = false;
+    ani.daysOld = (ani.daysOld ?? 2) + 1;
+    if (!ani.isAdult && ani.daysOld >= 2) {
+      ani.isAdult = true;
+    }
+    if (ani.hearts >= 5 && !ani.isChampion) {
+      ani.isChampion = true;
+    }
+    // Grazing in clear weather feeds automatically; raining outside pulls them back in safely
+    if (world.weather !== 'cerah') {
+      ani.grazingOutside = false;
+    }
+    ani.fedToday = ani.grazingOutside === true;
+    if (ani.kind === 'sheep' && (ani.woolCooldown || 0) > 0) {
+      ani.woolCooldown = Math.max(0, (ani.woolCooldown || 0) - 1);
+    }
+    const canProduce =
+      ani.isAdult !== false &&
+      (ani.kind === 'pig' ? world.weather === 'cerah' : ani.kind === 'sheep' ? (ani.woolCooldown || 0) <= 0 : true);
+    ani.productReady = canProduce;
+    if (canProduce) animalProduced++;
   }
+
+  // 4d. 🧚 Run Hired Harvest Sprites AI Helpers!
+  const spriteSummary = runHarvestSpritesMorningWork(world);
+
   world.mineNodes = generateMineNodes(world.mineFloor, rng);
   world.mineStairKey = world.mineFloor < MAX_MINE_FLOOR ? pickMineStairKey(world.mineNodes, rng) : null;
   world.mineStairRevealed = false;
@@ -4045,7 +4375,7 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
   world.couple.campfireUsedToday = false;
   world.festivalSoupDonated = {};
 
-  // 4b. Occasional friendly Mail Gift from 2+ heart Villagers OR Morning Pet Gift!
+  // 4e. Occasional friendly Mail Gift from 2+ heart Villagers OR Morning Pet Gift!
   let mailNote = '';
   if (world.mailGifts.filter((m) => !m.claimed).length < 4) {
     const closeFriends = VILLAGERS.filter((v) => getNpcHearts(world, v.id) >= 2);
@@ -4099,6 +4429,10 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
   const ev = getCalendarEvent(world.day);
   if (ev) notes.push(`✨ Besok ${ev.title}!`);
   if (world.weather === 'hujan') notes.push('🌧️ Besok hujan — semua tanaman kebun tersiram otomatis!');
+  if (tvDeliveredNames.length > 0) notes.push(`📺 Kurir TV Shopping mengantar: ${tvDeliveredNames.join(', ')}!`);
+  if (horseGrewNote) notes.push(horseGrewNote);
+  if (hatchNote) notes.push(hatchNote);
+  if (spriteSummary) notes.push(spriteSummary);
   if (animalProduced > 0) notes.push(`🥚 ${animalProduced} hewan ternak siap dipanen pagi ini!`);
   if (ripeTreesCount > 0) notes.push(`🍎 ${ripeTreesCount} Pohon Buah siap dipetik!`);
   if (honeyReadyCount > 0) notes.push(`🐝 ${honeyReadyCount} Sarang Lebah siap panen Madu!`);
@@ -4119,6 +4453,8 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
   // 5. Wake players beside double bed (Lv.1 bedX=8 -> x=7; Lv.2 bedX=12 -> x=11; Lv.3 bedX=16 -> x=15)
   const wakeTx = world.houseLevel === 3 ? 15 : world.houseLevel === 2 ? 11 : 7;
   const players = Object.values(world.players);
+  const desiredMaxE = getDesiredMaxEnergy(world);
+  const hasTvVase = world.tvOwnedItems?.includes('tv_vase');
   players.forEach((p, idx) => {
     p.map = 'house';
     p.x = wakeTx * TILE_SIZE + TILE_SIZE / 2;
@@ -4126,12 +4462,15 @@ export function advanceDay(world: WorldState, passedOut: boolean, rng = Math.ran
     p.dir = 'left';
     p.moving = false;
     p.inBed = false;
+    p.ridingHorse = false;
     p.holdingHandsWith = null;
     const combatLv = getSkillLevel(p, 'combat');
     p.maxHp = 100 + (combatLv - 1) * 10;
     p.hp = p.maxHp;
-    p.maxEnergy = 100 + (world.couple.married ? 15 : 0) + (world.picnicGazeboUnlocked ? 10 : 0);
-    p.energy = passedOut ? Math.floor(p.maxEnergy * 0.5) : p.maxEnergy;
+    p.maxEnergy = desiredMaxE;
+    p.fatigue = passedOut && !hasTvVase ? 25 : 0;
+    const baseWakeE = passedOut ? Math.floor(p.maxEnergy * 0.5) : p.maxEnergy;
+    p.energy = Math.min(p.maxEnergy, baseWakeE + (hasTvVase ? 10 : 0));
   });
 
   // 6. Gently respawn 1 weed
@@ -4171,7 +4510,7 @@ export function tickWorldClock(world: WorldState, deltaMinutes: number): DaySumm
   return null;
 }
 
-// ---------- v6 Hold-to-Charge AoE Tool Action ----------
+// ---------- v6/v7 Hold-to-Charge AoE Tool Action (up to Tier 4 Mystrile 3x5!) ----------
 export function useChargedToolAt(
   world: WorldState,
   playerId: string,
@@ -4194,8 +4533,8 @@ export function useChargedToolAt(
   const map = getMapDef(mapId, world);
   const plotsMap = getPlotsMap(world, mapId);
   const baseLv = item.id === 'hoe' ? player.toolLevels?.hoe || 0 : player.toolLevels?.watering_can || 0;
-  // Charging boosts effective AoE reach by +1 tier (min Lv.1 = 3 tiles, max Lv.3 = 3x3 = 9 tiles!)
-  const chargeTier = Math.min(3, baseLv + 1);
+  // Charging boosts effective AoE reach by +1 tier (min Lv.1 = 3 tiles, max Lv.4 Mystrile = 3x5 = 15 tiles!)
+  const chargeTier = Math.min(4, baseLv + 1);
   const targets = getToolTargetTiles(dir, tx, ty, chargeTier);
 
   if (item.id === 'hoe') {
@@ -4208,9 +4547,10 @@ export function useChargedToolAt(
     if (valid.length === 0) {
       return { ok: false, message: 'Tidak ada petak kosong untuk dicangkul dengan Charge.', sfx: 'ui_no' };
     }
-    const cost = Math.min(4, 2 + Math.floor(valid.length / 4));
-    if (player.energy < cost) return { ok: false, message: 'Energi tidak cukup untuk Charge Cangkul!', sfx: 'ui_no' };
-    player.energy -= cost;
+    const cost = Math.min(5, 2 + Math.floor(valid.length / 4));
+    const spend = consumeEnergyWithFatigue(world, player, cost);
+    if (!spend.ok) return { ok: false, message: spend.message || 'Terlalu lelah untuk Charge Cangkul!', sfx: 'ui_no' };
+    addToolXp(player, 'hoe', 6 * valid.length);
     for (const [cx, cy] of valid) {
       plotsMap[tileKey(cx, cy)] = {
         tilled: true,
@@ -4220,11 +4560,18 @@ export function useChargedToolAt(
         ripe: false,
       };
     }
+    world.totalTilesTilled = (world.totalTilesTilled || 0) + valid.length;
+    let pbNote = '';
+    if (!world.powerBerries.includes('pb_hoe_lucky') && world.totalTilesTilled >= 20) {
+      if (grantPowerBerry(world, 'pb_hoe_lucky')) {
+        pbNote = ' + 🍓 POWER BERRY Tanah Subur!';
+      }
+    }
     const lvUp = addSkillXp(player, 'farming', valid.length * 3);
     return {
       ok: true,
-      message: lvUp || `⚡ Charge Cangkul! Menggarap ${valid.length} petak sekaligus! ✨`,
-      sfx: 'hoe',
+      message: `${lvUp || `⚡ Charge Cangkul! Menggarap ${valid.length} petak sekaligus! ✨`}${pbNote}`,
+      sfx: pbNote ? 'catch' : 'hoe',
       effect: { kind: 'sparkle', map: mapId, tx, ty, text: `⚡ ${valid.length} Petak!` },
       worldChanged: true,
     };
@@ -4236,8 +4583,9 @@ export function useChargedToolAt(
     return { ok: false, message: 'Cangkul tanah dulu sebelum menyiram dengan Charge!', sfx: 'ui_no' };
   }
   if (player.waterLevel <= 0) return { ok: false, message: 'Air penyiram habis! Isi ulang dulu 💧', sfx: 'ui_no' };
-  if (player.energy < 2) return { ok: false, message: 'Energi kurang untuk Charge Penyiram!', sfx: 'ui_no' };
-  player.energy -= 2;
+  const spend = consumeEnergyWithFatigue(world, player, 2);
+  if (!spend.ok) return { ok: false, message: spend.message || 'Terlalu lelah untuk Charge Penyiram!', sfx: 'ui_no' };
+  addToolXp(player, 'watering_can', 5 * Math.max(1, tilled.length));
   let watered = 0;
   for (const [cx, cy] of tilled) {
     if (player.waterLevel <= 0) break;
@@ -4431,18 +4779,32 @@ export function doLighthouseSunset(world: WorldState, playerId: string): ActionR
   migrateWorldState(world);
   const player = world.players[playerId];
   if (!player) return { ok: false };
+  world.story.visitedIsland = true;
+  world.story.visitedLighthouse = true;
+
+  // If Chapter 4 is complete & Chapter 5 Finale is ready -> light the Lighthouse!
+  if (world.story.chapter === 5 && !world.story.epilogueUnlocked && world.story.completedChapters.includes(4)) {
+    return completeStoryChapter(world, playerId, 5);
+  }
+
+  let pbNote = '';
+  if (grantPowerBerry(world, 'pb_island')) {
+    pbNote = ' + 🍓 POWER BERRY Pulau Kenangan (+15 Max⚡)!';
+  }
+
   const firstToday = world.sunsetLighthouseDoneDay !== world.day;
   world.sunsetLighthouseDoneDay = world.day;
   if (firstToday) {
     for (const p of Object.values(world.players)) {
       p.energy = Math.min(p.maxEnergy, p.energy + 35);
       p.hp = Math.min(p.maxHp, p.hp + 35);
+      p.fatigue = 0;
       p.picnicBuffDay = world.day;
     }
     addMemory(world, 'lighthouse_sunset', '🌅', 'Menyaksikan Sunset Romantis di Mercusuar Pulau Kenangan');
     return {
       ok: true,
-      message: '🌅 Menikmati senja keemasan di Mercusuar Pulau Kenangan berdua! (+35⚡, +35❤️, & Buff Lari +15% seharian~ 💕)',
+      message: `🌅 Menikmati senja keemasan di Mercusuar Pulau Kenangan berdua! (+35⚡, +35❤️, & Buff Lari +15% seharian~ 💕)${pbNote}`,
       sfx: 'emote',
       effect: { kind: 'heart', map: 'island', tx: 20, ty: 8, text: '🌅💕' },
       worldChanged: true,
@@ -4450,9 +4812,10 @@ export function doLighthouseSunset(world: WorldState, playerId: string): ActionR
   }
   return {
     ok: true,
-    message: '🌅 Angin laut Pulau Kenangan bertiup lembut menemani kalian di Mercusuar~ 💕',
+    message: `🌅 Angin laut Pulau Kenangan bertiup lembut menemani kalian di Mercusuar~ 💕${pbNote}`,
     sfx: 'emote',
     effect: { kind: 'heart', map: 'island', tx: 20, ty: 8 },
+    worldChanged: Boolean(pbNote),
   };
 }
 
@@ -4957,3 +5320,862 @@ export function saveWorldToStorage(world: WorldState): boolean {
 export function loadWorldFromStorage(): WorldState | null {
   return loadWorldFromSlot(0);
 }
+
+// =========================================================================
+// v7 HARVEST HERITAGE ENGINE — Harvest Moon Systems + Main Storyline (5 Bab)
+// =========================================================================
+
+export function grantPowerBerry(world: WorldState, berryId: string): boolean {
+  if (!POWER_BERRIES.some((b) => b.id === berryId)) return false;
+  if (!Array.isArray(world.powerBerries)) world.powerBerries = [];
+  if (world.powerBerries.includes(berryId)) return false;
+  world.powerBerries.push(berryId);
+  const newMaxE = getDesiredMaxEnergy(world);
+  for (const p of Object.values(world.players || {})) {
+    p.maxEnergy = newMaxE;
+    p.energy = Math.min(newMaxE, p.energy + 25);
+    p.fatigue = 0;
+  }
+  const bDef = POWER_BERRIES.find((b) => b.id === berryId);
+  addMemory(world, `pb_${berryId}`, '🍓', `Menemukan ${bDef?.name || 'Power Berry'} (${world.powerBerries.length}/10)`);
+  return true;
+}
+
+export function addToolXp(player: PlayerProfile, toolId: UpgradeableToolId, amount: number) {
+  if (!player.toolXp) player.toolXp = { hoe: 0, watering_can: 0, axe: 0, pickaxe: 0 };
+  const curLv = player.toolLevels?.[toolId] ?? 0;
+  if (curLv >= 4) return;
+  player.toolXp[toolId] = Math.min(TOOL_MASTERY_MAX_XP, (player.toolXp[toolId] || 0) + amount);
+}
+
+export function consumeEnergyWithFatigue(
+  world: WorldState,
+  player: PlayerProfile,
+  cost: number
+): { ok: boolean; message?: string; fatigueWarn?: string } {
+  const curF = player.fatigue || 0;
+  if (curF >= 100) {
+    return { ok: false, message: '🥶 Kelelahan 100%! Makan bekal, berendam di Onsen Hutan, atau tidur dulu!' };
+  }
+  const weatherStrain =
+    (player.map === 'farm' || player.map === 'forest' || player.map === 'beach' || player.map === 'island') &&
+    (world.weather === 'hujan' || world.weather === 'salju')
+      ? 2
+      : 0;
+  const lateStrain = world.minutes >= 1320 ? 3 : 0; // After 22:00 like Harvest Moon!
+
+  if (player.energy >= cost) {
+    player.energy -= cost;
+    if (weatherStrain + lateStrain > 0) {
+      player.fatigue = Math.min(99, curF + weatherStrain + lateStrain);
+    }
+    return { ok: true };
+  }
+  // Overwork mode (Harvest Moon Fatigue layer!) — allows finishing chores with rising Fatigue!
+  const deficit = cost - player.energy;
+  player.energy = 0;
+  const fAdd = Math.max(10, deficit * 7 + weatherStrain + lateStrain);
+  player.fatigue = Math.min(100, curF + fAdd);
+  if (player.fatigue >= 100) {
+    return {
+      ok: true,
+      fatigueWarn: '🥶 Kelelahan memuncak! Segera makan bekal atau berendam di Onsen!',
+    };
+  }
+  if (player.fatigue >= 70) {
+    return { ok: true, fatigueWarn: `😓 Wajah pucat! Kelelahan ${player.fatigue}% — makan / ke Onsen ya!` };
+  }
+  return { ok: true, fatigueWarn: `💦 Energi habis — kerja paksa (Kelelahan ${player.fatigue}%)` };
+}
+
+export function boilSpaEggAtOnsen(world: WorldState, playerId: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player) return { ok: false };
+  if (countItem(player, 'egg') <= 0) {
+    return { ok: false, message: 'Bawa minimal 1 Telur Segar untuk direbus di Kolam Onsen! 🥚', sfx: 'ui_no' };
+  }
+  removeItemById(player, 'egg', 1);
+  if (!addItem(player, 'spa_egg', 1)) {
+    addItem(player, 'egg', 1);
+    return { ok: false, message: 'Tas penuh! Kosongkan 1 slot dulu.', sfx: 'ui_no' };
+  }
+  addMemory(world, 'first_spa_egg', '♨️', 'Membuat Telur Rebus Onsen (Rahasia Klasik Harvest Moon!)');
+  return {
+    ok: true,
+    message: '♨️🥚 Berhasil merebus 1× Telur Rebus Onsen (+60⚡, +40❤️, hapus kelelahan)!',
+    sfx: 'water',
+    effect: { kind: 'steam', map: player.map, tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE), text: '🥚♨️' },
+    worldChanged: true,
+  };
+}
+
+// ---------- 📺 Interactive House TV (Cooking Show & TV Shopping!) ----------
+export function watchTvCookingShow(world: WorldState, playerId: string, recipeId: string): ActionResult {
+  migrateWorldState(world);
+  if (!world.players[playerId]) return { ok: false };
+  const ep = TV_COOKING_SHOWS.find((e) => e.recipeId === recipeId);
+  if (!ep) return { ok: false };
+  const already = world.tvUnlockedRecipes.includes(recipeId);
+  if (!already) {
+    world.tvUnlockedRecipes.push(recipeId);
+    addMemory(world, `tv_recipe_${recipeId}`, '📺', `Belajar Resep TV: ${ep.title}`);
+  }
+  return {
+    ok: true,
+    message: already ? `📺 Menonton ulang ${ep.title}!` : `📺✨ ${ep.tip}`,
+    sfx: already ? 'ui_ok' : 'harvest',
+    worldChanged: !already,
+  };
+}
+
+export function buyTvShopItem(world: WorldState, playerId: string, tvItemId: string): ActionResult {
+  migrateWorldState(world);
+  if (!world.players[playerId]) return { ok: false };
+  const def = TV_SHOP_CATALOG.find((i) => i.id === tvItemId);
+  if (!def) return { ok: false };
+  if (world.tvOwnedItems.includes(tvItemId)) {
+    return { ok: false, message: `${def.name} sudah kamu miliki! ✨`, sfx: 'ui_no' };
+  }
+  if (world.tvPendingOrders.some((o) => o.itemId === tvItemId)) {
+    return { ok: false, message: `${def.name} sedang dalam perjalanan kurir besok pagi! 📬`, sfx: 'ui_no' };
+  }
+  if (world.gold < def.price) {
+    return { ok: false, message: `Uang bersama kurang! Butuh ${def.price}g.`, sfx: 'ui_no' };
+  }
+  world.gold -= def.price;
+  world.tvPendingOrders.push({ itemId: def.id, name: def.name, arriveDay: world.day + 1 });
+  addMemory(world, 'first_tv_shop', '📺', `Belanja Pertama di TV Shopping: ${def.name}`);
+  return {
+    ok: true,
+    message: `📺✅ Memesan ${def.name} (-${def.price}g)! Akan diantar kurir desa BESOK PAGI! 📬✨`,
+    sfx: 'coin',
+    worldChanged: true,
+  };
+}
+
+// ---------- 🧚 Harvest Sprites (Kurcaci Kebun AI Helpers!) ----------
+export function getSpriteHearts(world: WorldState, spriteId: SpriteId): number {
+  const sp = world.sprites?.[spriteId];
+  if (!sp) return 0;
+  return Math.min(6, Math.floor((sp.points || 0) / 50));
+}
+
+export function giftHarvestSprite(world: WorldState, playerId: string, spriteId: SpriteId, slotIndex: number): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  const sp = world.sprites?.[spriteId];
+  const def = HARVEST_SPRITE_BY_ID[spriteId];
+  if (!player || !sp || !def) return { ok: false };
+  if (sp.giftedToday) {
+    return { ok: false, message: `${def.name} sudah menerima hadiah hari ini! Besok lagi ya ✨`, sfx: 'ui_no' };
+  }
+  const slot = player.inventory[slotIndex];
+  if (!slot) return { ok: false };
+  const item = ITEM_BY_ID[slot.itemId];
+  if (!item || item.category === 'tool' || item.category === 'weapon') {
+    return { ok: false, message: 'Pilih hasil panen, madu, makanan, atau bunga untuk diberikan ke Kurcaci!', sfx: 'ui_no' };
+  }
+  if (!removeItemFromSlot(player, slotIndex, 1)) return { ok: false };
+  const loved = def.loves.includes(item.id);
+  const pts = loved ? 55 : 28;
+  sp.points = Math.min(300, sp.points + pts);
+  sp.giftedToday = true;
+  const hearts = getSpriteHearts(world, spriteId);
+  let pbNote = '';
+  if (hearts >= 3 && grantPowerBerry(world, 'pb_sprites')) {
+    pbNote = ' + 🍓 POWER BERRY Kurcaci (+15 Max⚡)!';
+  }
+  addMemory(world, 'first_sprite_friend', '🧚', `Berteman dengan ${def.name}`);
+  return {
+    ok: true,
+    message: `${loved ? '💖 Wah favoritnya! ' : '✨ '}${def.name} senang menerima ${item.name}! (${hearts}/6 ❤️)${pbNote}`,
+    sfx: loved ? 'catch' : 'emote',
+    worldChanged: true,
+  };
+}
+
+export function hireHarvestSprite(world: WorldState, playerId: string, spriteId: SpriteId, days: 3 | 7): ActionResult {
+  migrateWorldState(world);
+  if (!world.players[playerId]) return { ok: false };
+  const sp = world.sprites?.[spriteId];
+  const def = HARVEST_SPRITE_BY_ID[spriteId];
+  if (!sp || !def) return { ok: false };
+  const hearts = getSpriteHearts(world, spriteId);
+  if (hearts < 1) {
+    return {
+      ok: false,
+      message: `Beri hadiah dulu hingga minimal 1❤️ agar ${def.name} mau membantu di kebun! (Sekarang ${sp.points}/50 poin)`,
+      sfx: 'ui_no',
+    };
+  }
+  sp.contractDays = Math.min(7, Math.max(sp.contractDays, days));
+  addMemory(world, 'first_sprite_hire', '🧚', `Mengajak ${def.name} Membantu Kebun!`);
+  return {
+    ok: true,
+    message: `🧚✨ ${def.name} siap ${def.jobLabel} di Kebun Kita selama ${sp.contractDays} hari ke depan!`,
+    sfx: 'harvest',
+    worldChanged: true,
+  };
+}
+
+function runHarvestSpritesMorningWork(world: WorldState): string {
+  if (!world.sprites) return '';
+  const actions: string[] = [];
+
+  // Biru (Aqua): Waters Farm crops automatically!
+  const biru = world.sprites.biru;
+  if (biru) {
+    biru.giftedToday = false;
+    if (biru.contractDays > 0) {
+      biru.contractDays -= 1;
+      const cap = 8 + biru.skillLevel * 8;
+      let watered = 0;
+      for (const plot of Object.values(world.plots)) {
+        if (watered >= cap) break;
+        if (plot.tilled && !plot.watered) {
+          plot.watered = true;
+          watered++;
+        }
+      }
+      biru.skillXp += Math.max(10, watered * 3);
+      biru.skillLevel = Math.min(5, 1 + Math.floor(biru.skillXp / 60));
+      if (watered > 0) actions.push(`💧 Biru menyiram ${watered} petak`);
+      else actions.push('💧 Biru berjaga di kebun');
+    }
+  }
+
+  // Hijau (Rimbo): Harvests ripe Farm crops straight into Shipping Bin!
+  const hijau = world.sprites.hijau;
+  if (hijau) {
+    hijau.giftedToday = false;
+    if (hijau.contractDays > 0) {
+      hijau.contractDays -= 1;
+      const cap = 6 + hijau.skillLevel * 6;
+      let harvested = 0;
+      for (const plot of Object.values(world.plots)) {
+        if (harvested >= cap) break;
+        if (plot.cropId && plot.ripe) {
+          const cDef = CROP_BY_ID[plot.cropId];
+          if (!cDef) continue;
+          const q: ItemQuality = hijau.skillLevel >= 4 ? 2 : hijau.skillLevel >= 2 ? 1 : 0;
+          const sKey = q > 0 ? `${cDef.cropItemId}@q${q}` : cDef.cropItemId;
+          world.shippingBin[sKey] = (world.shippingBin[sKey] || 0) + 1;
+          world.totalHarvested = (world.totalHarvested || 0) + 1;
+          if (cDef.regrowDays > 0) {
+            plot.ripe = false;
+            plot.daysGrown = Math.max(0, cDef.growDays - cDef.regrowDays);
+            plot.stage = 2;
+          } else {
+            delete plot.cropId;
+            plot.daysGrown = 0;
+            plot.stage = 0;
+            plot.ripe = false;
+          }
+          harvested++;
+        }
+      }
+      hijau.skillXp += Math.max(10, harvested * 4);
+      hijau.skillLevel = Math.min(5, 1 + Math.floor(hijau.skillXp / 60));
+      if (harvested > 0) actions.push(`🌾 Hijau memanen ${harvested} tanaman ke Kotak Kirim`);
+    }
+  }
+
+  // Merah (Bara): Feeds, brushes, and collects ripe products from Farm Animals into Shipping Bin!
+  const merah = world.sprites.merah;
+  if (merah) {
+    merah.giftedToday = false;
+    if (merah.contractDays > 0) {
+      merah.contractDays -= 1;
+      let tended = 0;
+      let shippedProd = 0;
+      for (const ani of world.animals) {
+        ani.fedToday = true;
+        ani.brushedToday = true;
+        ani.pettedToday = true;
+        ani.hearts = Math.min(5, ani.hearts + 1);
+        tended++;
+        if (ani.productReady && ani.isAdult !== false) {
+          const def = ANIMAL_BY_KIND[ani.kind];
+          if (def) {
+            const q: ItemQuality = ani.isChampion ? 2 : merah.skillLevel >= 3 ? 1 : 0;
+            const sKey = q > 0 ? `${def.productId}@q${q}` : def.productId;
+            world.shippingBin[sKey] = (world.shippingBin[sKey] || 0) + 1;
+            ani.productReady = false;
+            if (ani.kind === 'sheep') ani.woolCooldown = 2;
+            shippedProd++;
+          }
+        }
+      }
+      merah.skillXp += Math.max(10, tended * 6);
+      merah.skillLevel = Math.min(5, 1 + Math.floor(merah.skillXp / 60));
+      if (tended > 0) actions.push(`🐄 Merah merawat ${tended} ternak${shippedProd > 0 ? ` (+${shippedProd} kirim)` : ''}`);
+    }
+  }
+
+  return actions.length ? `🧚 Kurcaci Kebun: ${actions.join(', ')}!` : '';
+}
+
+// ---------- ✨ Harvest Goddess Pond Offerings ----------
+export function offerToHarvestGoddess(world: WorldState, playerId: string, slotIndex: number): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player) return { ok: false };
+  if (world.goddessOfferedToday) {
+    return { ok: false, message: '✨ Dewi Panen sudah menerima persembahanmu hari ini! Datang lagi besok ya~', sfx: 'ui_no' };
+  }
+  const slot = player.inventory[slotIndex];
+  if (!slot) return { ok: false };
+  const def = ITEM_BY_ID[slot.itemId];
+  if (!def || !['crop', 'food', 'fish', 'resource'].includes(def.category) || def.sellPrice <= 0) {
+    return { ok: false, message: 'Persembahkan hasil panen, bunga, madu, atau ikan segar ke Dewi Panen! ✨', sfx: 'ui_no' };
+  }
+  if (!removeItemFromSlot(player, slotIndex, 1)) return { ok: false };
+  world.goddessOfferedToday = true;
+  world.goddessOfferings = (world.goddessOfferings || 0) + 1;
+
+  // Heal full stamina & fatigue on every offering!
+  player.energy = player.maxEnergy;
+  player.fatigue = 0;
+  addMemory(world, 'first_goddess', '✨', 'Bertemu Dewi Panen di Mata Air Desa!');
+
+  if (world.goddessOfferings === 3 && grantPowerBerry(world, 'pb_goddess')) {
+    return {
+      ok: true,
+      message: '✨🧚‍♀️ Ta-daaa~! Dewi Panen menghadiahkan 🍓 POWER BERRY Dewi Panen (+15 Max⚡ permanen) atas 3× persembahanmu!',
+      sfx: 'catch',
+      effect: { kind: 'sparkle', map: player.map, tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE), text: '🍓 Dewi Panen!' },
+      worldChanged: true,
+    };
+  }
+  if (world.goddessOfferings === 5 && !world.story.foundLanternCrystal) {
+    world.story.foundLanternCrystal = true;
+    addItem(player, 'lantern_crystal', 1);
+    return {
+      ok: true,
+      message: '✨🧚‍♀️ Dewi Panen terharu oleh ketulusanmu & memunculkan 💎 KRISTAL LENTERA PURBA dari mata air!',
+      sfx: 'catch',
+      worldChanged: true,
+    };
+  }
+  const bonusSeed = world.season === 'Musim Panas' ? 'seed_semangka' : world.season === 'Musim Gugur' ? 'seed_labu' : 'seed_stroberi';
+  if (world.goddessOfferings % 2 === 0) {
+    addItem(player, bonusSeed, 2);
+  }
+  return {
+    ok: true,
+    message: `✨ Dewi Panen tersenyum menerima ${def.name} (Total ${world.goddessOfferings}×)! Energi pulih penuh & kelelahan hilang${world.goddessOfferings % 2 === 0 ? ` + 2× ${ITEM_BY_ID[bonusSeed]?.name}` : ''}!`,
+    sfx: 'harvest',
+    effect: { kind: 'sparkle', map: player.map, tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE), text: '✨ Berkah!' },
+    worldChanged: true,
+  };
+}
+
+// ---------- 🐎 Horse & Harvest Moon Livestock Husbandry (Brush, Feed, Graze Bell, Incubator, Chicken Sumo) ----------
+export function adoptHorse(world: WorldState, playerId: string, rawName: string): ActionResult {
+  migrateWorldState(world);
+  if (!world.players[playerId]) return { ok: false };
+  if (world.horse.owned) {
+    world.horse.name = rawName.trim().slice(0, 14) || world.horse.name;
+    return { ok: true, message: `🐎 Nama kuda diubah menjadi "${world.horse.name}"!`, sfx: 'emote', worldChanged: true };
+  }
+  if (world.gold < HORSE_ADOPT_COST) {
+    return { ok: false, message: `Uang bersama kurang! Butuh ${HORSE_ADOPT_COST}g untuk mengadopsi Anak Kuda.`, sfx: 'ui_no' };
+  }
+  world.gold -= HORSE_ADOPT_COST;
+  world.horse = {
+    owned: true,
+    name: rawName.trim().slice(0, 14) || 'Bayu',
+    hearts: 1,
+    daysOld: 0,
+    isAdult: false,
+    brushedToday: false,
+    tx: 19,
+    ty: 7,
+    map: 'farm',
+  };
+  addMemory(world, 'adopt_horse', '🐎', `Mengadopsi Anak Kuda Bernama ${world.horse.name}!`);
+  return {
+    ok: true,
+    message: `🐎 Selamat! Anak Kuda "${world.horse.name}" tiba di Kebun! Sikat setiap hari — tumbuh dewasa dalam 3 hari (atau sikat 3×)!`,
+    sfx: 'harvest',
+    effect: { kind: 'heart', map: 'farm', tx: 19, ty: 7, text: '🐎💕' },
+    worldChanged: true,
+  };
+}
+
+export function brushHorse(world: WorldState, playerId: string): ActionResult {
+  migrateWorldState(world);
+  if (!world.players[playerId] || !world.horse?.owned) return { ok: false, message: 'Kamu belum memiliki Kuda.', sfx: 'ui_no' };
+  if (world.horse.brushedToday) {
+    return {
+      ok: true,
+      message: `🐎 ${world.horse.name} sudah disikat hari ini & bulunya berkilau! (${world.horse.hearts}/5 ❤️${world.horse.isAdult ? ' · Dewasa' : ` · ${Math.max(1, 3 - world.horse.daysOld)}h lagi dewasa`})`,
+      sfx: 'emote',
+    };
+  }
+  world.horse.brushedToday = true;
+  const heartGain = world.tvOwnedItems?.includes('tv_brush') ? 2 : 1;
+  world.horse.hearts = Math.min(5, world.horse.hearts + heartGain);
+  // Brushing also helps pony mature faster!
+  if (!world.horse.isAdult && world.horse.hearts >= 4) {
+    world.horse.isAdult = true;
+    addMemory(world, 'horse_adult', '🐎', `${world.horse.name} Tumbuh Menjadi Kuda Dewasa!`);
+    return {
+      ok: true,
+      message: `🐎✨ ${world.horse.name} tumbuh menjadi KUDA DEWASA karena perawatan penuh kasih! Sekarang kamu bisa menungganginya (+60% kecepatan)!`,
+      sfx: 'catch',
+      effect: { kind: 'sparkle', map: 'farm', tx: world.horse.tx, ty: world.horse.ty, text: '🐎 Dewasa!' },
+      worldChanged: true,
+    };
+  }
+  return {
+    ok: true,
+    message: `🧴 Menyikat ${world.horse.name}! Bulunya berkilau bersih (+${heartGain}❤️ → ${world.horse.hearts}/5 ❤️)`,
+    sfx: 'emote',
+    effect: { kind: 'sparkle', map: 'farm', tx: world.horse.tx, ty: world.horse.ty, text: '✨🐎' },
+    worldChanged: true,
+  };
+}
+
+export function toggleRideHorse(world: WorldState, playerId: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player || !world.horse?.owned) return { ok: false, message: 'Adopsi Kuda dulu di Kandang Ternak! 🐎', sfx: 'ui_no' };
+  if (!world.horse.isAdult) {
+    return {
+      ok: false,
+      message: `🐎 ${world.horse.name} masih Anak Kuda (${world.horse.daysOld}/3 hari). Sikat tiap hari hingga dewasa atau 4❤️!`,
+      sfx: 'ui_no',
+    };
+  }
+  if (player.map === 'house' || player.map === 'mine' || player.map === 'greenhouse') {
+    player.ridingHorse = false;
+    return { ok: false, message: 'Kuda hanya bisa ditunggangi di luar ruangan! 🐎', sfx: 'ui_no' };
+  }
+  player.ridingHorse = !player.ridingHorse;
+  if (!player.ridingHorse) {
+    world.horse.map = player.map;
+    world.horse.tx = Math.floor(player.x / TILE_SIZE);
+    world.horse.ty = Math.floor(player.y / TILE_SIZE);
+  }
+  return {
+    ok: true,
+    message: player.ridingHorse
+      ? `🐎 Menaiki ${world.horse.name}! Kecepatan lari +60% di seluruh alam terbuka! 💨`
+      : `🐎 Turun dari ${world.horse.name}.`,
+    sfx: 'emote',
+    effect: { kind: 'sparkle', map: player.map, tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE) },
+    worldChanged: true,
+  };
+}
+
+export function whistleHorse(world: WorldState, playerId: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player || !world.horse?.owned) return { ok: false, message: 'Kamu belum memiliki Kuda.', sfx: 'ui_no' };
+  if (player.map === 'house' || player.map === 'mine' || player.map === 'greenhouse') {
+    return { ok: false, message: 'Peluit Kuda hanya bisa dipakai di luar ruangan!', sfx: 'ui_no' };
+  }
+  world.horse.map = player.map;
+  world.horse.tx = Math.floor(player.x / TILE_SIZE);
+  world.horse.ty = Math.floor(player.y / TILE_SIZE);
+  if (world.horse.isAdult) player.ridingHorse = true;
+  return {
+    ok: true,
+    message: world.horse.isAdult
+      ? `🎵 *Fiuuuuit!* ${world.horse.name} berlari menghampirimu & langsung siap ditunggangi! 🐎💨`
+      : `🎵 *Fiuuuuit!* Anak kuda ${world.horse.name} berlari ceria menghampirimu! 🐎`,
+    sfx: 'emote',
+    worldChanged: true,
+  };
+}
+
+export function brushAnimal(world: WorldState, playerId: string, animalId: string): ActionResult {
+  migrateWorldState(world);
+  if (!world.players[playerId]) return { ok: false };
+  const ani = world.animals.find((a) => a.id === animalId);
+  if (!ani) return { ok: false };
+  if (ani.brushedToday) {
+    return { ok: true, message: `🧴 ${ani.name} sudah disikat hari ini & tampak kinclong! ✨`, sfx: 'emote' };
+  }
+  ani.brushedToday = true;
+  const gain = world.tvOwnedItems?.includes('tv_brush') ? 2 : 1;
+  ani.hearts = Math.min(5, ani.hearts + gain);
+  if (ani.hearts >= 5) ani.isChampion = true;
+  return {
+    ok: true,
+    message: `🧴 Menyikat ${ani.name}! (+${gain}❤️ → ${ani.hearts}/5 ❤️${ani.isChampion ? ' 🏆 Juara!' : ''})`,
+    sfx: 'emote',
+    effect: { kind: 'sparkle', map: 'farm', tx: ani.tx, ty: ani.ty, text: '✨🧴' },
+    worldChanged: true,
+  };
+}
+
+export function feedAllAnimals(world: WorldState, playerId: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player) return { ok: false };
+  const hungry = world.animals.filter((a) => !a.fedToday && !a.grazingOutside);
+  if (hungry.length === 0) {
+    return { ok: true, message: '🌾 Semua hewan ternak sudah kenyang hari ini!', sfx: 'ui_ok' };
+  }
+  let usedFodder = 0;
+  let paidGold = 0;
+  for (const ani of hungry) {
+    if (countItem(player, 'fodder') > 0) {
+      removeItemById(player, 'fodder', 1);
+      usedFodder++;
+    } else if (world.gold >= 10) {
+      world.gold -= 10;
+      paidGold += 10;
+    } else {
+      break;
+    }
+    ani.fedToday = true;
+  }
+  const fedNow = usedFodder + Math.floor(paidGold / 10);
+  if (fedNow === 0) {
+    return { ok: false, message: 'Butuh Pakan Jerami (sabit rumput) atau 10g per ekor!', sfx: 'ui_no' };
+  }
+  return {
+    ok: true,
+    message: `🌾 Memberi makan ${fedNow} ternak! (${usedFodder > 0 ? `${usedFodder} Jerami` : ''}${usedFodder > 0 && paidGold > 0 ? ' + ' : ''}${paidGold > 0 ? `${paidGold}g` : ''})`,
+    sfx: 'harvest',
+    worldChanged: true,
+  };
+}
+
+export function toggleGrazeBell(world: WorldState, playerId: string): ActionResult {
+  migrateWorldState(world);
+  if (!world.players[playerId]) return { ok: false };
+  if (world.animals.length === 0) {
+    return { ok: false, message: 'Kamu belum punya ternak untuk digembalakan!', sfx: 'ui_no' };
+  }
+  const anyOutside = world.animals.some((a) => a.grazingOutside);
+  if (!anyOutside && world.weather !== 'cerah') {
+    return { ok: false, message: '🌧️ Cuaca sedang tidak cerah! Sebaiknya ternak tetap di dalam kandang agar tidak sakit.', sfx: 'ui_no' };
+  }
+  const nextOutside = !anyOutside;
+  const hasTvBell = world.tvOwnedItems?.includes('tv_bell');
+  for (const ani of world.animals) {
+    ani.grazingOutside = nextOutside;
+    if (nextOutside) {
+      ani.fedToday = true;
+      if (hasTvBell && !ani.pettedToday) {
+        ani.hearts = Math.min(5, ani.hearts + 1);
+      }
+    }
+  }
+  return {
+    ok: true,
+    message: nextOutside
+      ? `🔔 *Ting-ting!* ${world.animals.length} ternak keluar merumput ceria & makan rumput alami gratis!${hasTvBell ? ' (+❤️ Lonceng Emas!)' : ''}`
+      : `🔔 *Ting-ting!* Memanggil seluruh ternak kembali beristirahat ke dalam kandang.`,
+    sfx: 'emote',
+    worldChanged: true,
+  };
+}
+
+export function startIncubator(world: WorldState, playerId: string, rawName?: string): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player) return { ok: false };
+  if (world.incubator.active) {
+    return { ok: false, message: `🥚 Inkubator sedang mengerami telur (${world.incubator.daysLeft} hari lagi menetas)!`, sfx: 'ui_no' };
+  }
+  if (world.animals.length >= MAX_ANIMALS) {
+    return { ok: false, message: `Kandang sudah penuh (${MAX_ANIMALS}/${MAX_ANIMALS} hewan)!`, sfx: 'ui_no' };
+  }
+  if (countItem(player, 'egg') <= 0) {
+    return { ok: false, message: 'Butuh 1× Telur Segar di tasmu untuk dimasukkan ke Inkubator! 🥚', sfx: 'ui_no' };
+  }
+  removeItemById(player, 'egg', 1);
+  world.incubator = {
+    active: true,
+    daysLeft: 2,
+    chickName: (rawName || '').trim().slice(0, 14) || undefined,
+  };
+  return {
+    ok: true,
+    message: '🥚✨ Telur dimasukkan ke Inkubator Kandang! Anak ayam akan menetas gratis dalam 2 hari! 🐣',
+    sfx: 'harvest',
+    worldChanged: true,
+  };
+}
+
+export function winChickenSumo(world: WorldState, playerId: string, animalId?: string): ActionResult {
+  migrateWorldState(world);
+  if (!world.players[playerId]) return { ok: false };
+  const chicken =
+    (animalId ? world.animals.find((a) => a.id === animalId && a.kind === 'chicken') : null) ||
+    world.animals.find((a) => a.kind === 'chicken');
+  world.chickenSumoWon = true;
+  world.gold += 300;
+  let champTxt = '';
+  if (chicken) {
+    chicken.isChampion = true;
+    chicken.hearts = 5;
+    champTxt = ` ${chicken.name} kini menjadi 🏆 AYAM JUARA (rutin bertelur 🌟 Emas!)`;
+  }
+  let pbNote = '';
+  if (grantPowerBerry(world, 'pb_festival')) {
+    pbNote = ' + 🍓 POWER BERRY Juara (+15 Max⚡)!';
+  }
+  addMemory(world, 'chicken_sumo_win', '🐓', 'Menjuarai Festival Adu Ayam (Chicken Sumo) Desa!');
+  return {
+    ok: true,
+    message: `🐓🏆 JUARA ADU AYAM DESA! (+300g)${champTxt}${pbNote}`,
+    sfx: 'catch',
+    worldChanged: true,
+  };
+}
+
+// ---------- 📖 Main Storyline Engine (Prolog + 5 Chapters + Epilogue + 0-100% Farm Rating) ----------
+export function recordMapVisit(world: WorldState, mapId: MapId): boolean {
+  migrateWorldState(world);
+  let changed = false;
+  if (mapId === 'forest' && !world.story.visitedForest) {
+    world.story.visitedForest = true;
+    changed = true;
+  }
+  if (mapId === 'island' && !world.story.visitedIsland) {
+    world.story.visitedIsland = true;
+    changed = true;
+  }
+  return changed;
+}
+
+export interface StoryObjectiveItem {
+  label: string;
+  done: boolean;
+  progressText: string;
+}
+
+export interface StoryChapterStatus {
+  chapter: number;
+  title: string;
+  subtitle: string;
+  cutsceneId: string;
+  objectives: StoryObjectiveItem[];
+  readyToClaim: boolean;
+  epilogueUnlocked: boolean;
+}
+
+export function evaluateStoryChapterStatus(world: WorldState): StoryChapterStatus {
+  migrateWorldState(world);
+  const ch = Math.min(5, Math.max(1, world.story.chapter || 1));
+  const meta = STORY_CHAPTERS.find((c) => c.chapter === ch) || STORY_CHAPTERS[0];
+
+  if (world.story.epilogueUnlocked) {
+    return {
+      chapter: 5,
+      title: '✨ Epilog: Era Keemasan Our Village',
+      subtitle: 'Mercusuar Pulau Kenangan menyala abadi menerangi desa!',
+      cutsceneId: 'story_ch5',
+      objectives: [
+        { label: 'Semua 4 Cahaya Desa menyala & Mercusuar bersinar', done: true, progressText: '4/4 ✨' },
+        { label: 'Mode Bebas: Kumpulkan 10 Power Berry & Rapor Desa 100%', done: world.powerBerries.length >= 10, progressText: `${world.powerBerries.length}/10 🍓` },
+      ],
+      readyToClaim: false,
+      epilogueUnlocked: true,
+    };
+  }
+
+  let objectives: StoryObjectiveItem[] = [];
+  if (ch === 1) {
+    const metCount = (world.metNpcIds || []).length;
+    const harv = world.totalHarvested || 0;
+    const ship = (world.totalShipped || 0) + Object.values(world.shippingBin || {}).reduce((a, b) => a + b, 0);
+    objectives = [
+      { label: 'Sapa minimal 3 Warga Desa', done: metCount >= 3, progressText: `${Math.min(3, metCount)}/3` },
+      { label: 'Petik minimal 1 hasil panen kebun', done: harv >= 1, progressText: `${Math.min(1, harv)}/1` },
+      { label: 'Kirim minimal 1 barang di Kotak Kirim', done: ship >= 1, progressText: `${Math.min(1, ship)}/1` },
+    ];
+  } else if (ch === 2) {
+    const bundlesDone = COMMUNITY_BUNDLES.filter((b) => (world.bundles?.[b.id]?.length || 0) >= b.slots.length).length;
+    const closeFriends =
+      VILLAGERS.filter((v) => getNpcHearts(world, v.id) >= 2).length +
+      HARVEST_SPRITES.filter((s) => getSpriteHearts(world, s.id) >= 2).length;
+    const animalOrHorse = world.animals.length + (world.horse?.owned ? 1 : 0);
+    objectives = [
+      { label: 'Tuntaskan minimal 1 Bundel Balai Desa', done: bundlesDone >= 1, progressText: `${Math.min(1, bundlesDone)}/1` },
+      { label: 'Capai ≥2❤️ dengan 2 Warga / Kurcaci', done: closeFriends >= 2, progressText: `${Math.min(2, closeFriends)}/2` },
+      { label: 'Pelihara minimal 1 Hewan Ternak atau Kuda', done: animalOrHorse >= 1, progressText: `${Math.min(1, animalOrHorse)}/1` },
+    ];
+  } else if (ch === 3) {
+    const visitedForest = Boolean(world.story.visitedForest || world.forestUnlocked);
+    const mine5 = (world.maxMineFloorUnlocked || 1) >= 5;
+    const hasCrystal = Boolean(world.story.foundLanternCrystal || (world.bossDefeatedFloors || []).length > 0);
+    objectives = [
+      { label: 'Buka & kunjungi Hutan Rahasia / Onsen', done: visitedForest, progressText: visitedForest ? '✓' : '0/1' },
+      { label: 'Capai Gua Tambang Lantai 5 atau lebih', done: mine5, progressText: `Lt.${world.maxMineFloorUnlocked}/5` },
+      { label: 'Dapatkan 💎 Kristal Lentera (Kalahkan Boss Gua / 5× Dewi Panen)', done: hasCrystal, progressText: hasCrystal ? '✓' : '0/1' },
+    ];
+  } else if (ch === 4) {
+    const boat = Boolean(world.boatRepaired);
+    const island = Boolean(world.story.visitedIsland);
+    const lh = Boolean(world.story.visitedLighthouse || world.sunsetLighthouseDoneDay);
+    objectives = [
+      { label: 'Perbaiki Perahu Tua di Pantai Selatan', done: boat, progressText: boat ? '✓' : '0/1' },
+      { label: 'Berlayar ke Pulau Kenangan', done: island, progressText: island ? '✓' : '0/1' },
+      { label: 'Kunjungi Mercusuar Sunset untuk Surat Kakek', done: lh, progressText: lh ? '✓' : '0/1' },
+    ];
+  } else {
+    const all4 = world.story.lightsLit.length >= 4;
+    objectives = [
+      { label: '4 Cahaya Desa telah menyatu', done: all4, progressText: `${world.story.lightsLit.length}/4 ✨` },
+      { label: 'Nyalakan Puncak Mercusuar Pulau Kenangan (E di Mercusuar / Tombol Finale)', done: world.story.epilogueUnlocked, progressText: 'Siap!' },
+    ];
+  }
+
+  const readyToClaim =
+    ch === 5
+      ? world.story.lightsLit.length >= 4 && !world.story.epilogueUnlocked
+      : objectives.every((o) => o.done) && !world.story.completedChapters.includes(ch);
+
+  return {
+    chapter: ch,
+    title: meta.title,
+    subtitle: meta.subtitle,
+    cutsceneId: meta.cutsceneId,
+    objectives,
+    readyToClaim,
+    epilogueUnlocked: false,
+  };
+}
+
+export function completeStoryChapter(world: WorldState, playerId: string, chapter: number): ActionResult {
+  migrateWorldState(world);
+  const player = world.players[playerId];
+  if (!player) return { ok: false };
+  const status = evaluateStoryChapterStatus(world);
+  if (world.story.completedChapters.includes(chapter)) {
+    return { ok: true, openStoryCutscene: `story_ch${chapter}`, sfx: 'ui_ok' };
+  }
+  if (status.chapter !== chapter || !status.readyToClaim) {
+    return { ok: false, message: 'Selesaikan semua langkah Bab cerita ini terlebih dahulu! 📖', sfx: 'ui_no' };
+  }
+
+  world.story.completedChapters.push(chapter);
+  let msg = '';
+  if (chapter === 1) {
+    world.gold += 150;
+    addItem(player, 'seed_stroberi', 3);
+    grantPowerBerry(world, 'pb_story_ch1');
+    world.story.chapter = 2;
+    addMemory(world, 'story_ch1', '🌱', 'Bab 1 Selesai: Menemukan Catatan Harian Kakek #1!');
+    msg = '📖 Bab 1 Tuntas! +🍓 Power Berry Warisan, 3× Benih Stroberi, & +150g!';
+  } else if (chapter === 2) {
+    world.gold += 400;
+    addItem(player, 'fertilizer', 3);
+    if (!world.story.lightsLit.includes('farm')) world.story.lightsLit.push('farm');
+    world.story.chapter = 3;
+    addMemory(world, 'story_ch2', '🏛️', 'Bab 2 Selesai: 🌱 Cahaya Kebun Menyala!');
+    msg = '📖 Bab 2 Tuntas! ✨ Cahaya Kebun menyala (+400g & 3× Pupuk Subur)!';
+  } else if (chapter === 3) {
+    addItem(player, 'bar_gold', 2);
+    grantPowerBerry(world, 'pb_story_ch3');
+    if (!world.story.lightsLit.includes('nature')) world.story.lightsLit.push('nature');
+    if (!world.story.lightsLit.includes('fire')) world.story.lightsLit.push('fire');
+    world.story.chapter = 4;
+    addMemory(world, 'story_ch3', '🔥', 'Bab 3 Selesai: 🌲 Cahaya Alam & 🔥 Cahaya Api Menyala!');
+    msg = '📖 Bab 3 Tuntas! ✨ Cahaya Alam & Api menyala (+🍓 Power Berry & 2× Batang Emas)!';
+  } else if (chapter === 4) {
+    world.gold += 500;
+    if (!world.story.lightsLit.includes('sea')) world.story.lightsLit.push('sea');
+    world.story.chapter = 5;
+    addMemory(world, 'story_ch4', '⛵', 'Bab 4 Selesai: Membaca Surat Terakhir Kakek & ⛵ Cahaya Laut!');
+    msg = '📖 Bab 4 Tuntas! ✨ Semua 4 Cahaya menyala (+500g)! Siap untuk Bab 5 Malam Lentera!';
+  } else if (chapter === 5) {
+    world.gold += 1000;
+    addItem(player, 'furn_grandpa_statue', 1);
+    world.story.epilogueUnlocked = true;
+    world.story.chapter = 6;
+    for (const v of VILLAGERS) {
+      addFriendshipPoints(world, v.id, 60);
+    }
+    addMemory(world, 'story_finale', '🎆', 'Menyalakan Mercusuar Pulau Kenangan — Epilog Our Village!');
+    msg = '🎆✨ SELAMAT! Mercusuar Pulau Kenangan bersinar abadi! (+🏆 Patung Lentera Kakek & +1000g)';
+  }
+
+  return {
+    ok: true,
+    message: msg,
+    sfx: 'catch',
+    openStoryCutscene: `story_ch${chapter}`,
+    effect: { kind: 'sparkle', map: player.map, tx: Math.floor(player.x / TILE_SIZE), ty: Math.floor(player.y / TILE_SIZE), text: `📖 Bab ${chapter}!` },
+    worldChanged: true,
+  };
+}
+
+export function markStoryCutsceneSeen(world: WorldState, cutsceneId: string, choiceNote?: string): boolean {
+  migrateWorldState(world);
+  if (cutsceneId === 'story_prolog') world.story.prologSeen = true;
+  if (!world.story.seenCutscenes.includes(cutsceneId)) {
+    world.story.seenCutscenes.push(cutsceneId);
+  }
+  if (choiceNote && !world.story.choiceNotes.includes(choiceNote)) {
+    world.story.choiceNotes.push(choiceNote);
+  }
+  return true;
+}
+
+export interface FarmRatingReport {
+  totalPct: number;
+  rankTitle: string;
+  categories: { label: string; score: number; max: number; detail: string }[];
+}
+
+export function computeFarmRating(world: WorldState): FarmRatingReport {
+  migrateWorldState(world);
+  const firstPlayer = Object.values(world.players || {})[0];
+
+  const storyScore = Math.min(20, world.story.completedChapters.length * 4);
+  const farmScore = Math.min(15, Math.round(Math.min(1, (world.totalHarvested || 0) / 35) * 10) + Math.min(5, Object.keys(world.fruitTrees || {}).length * 2));
+  const ranchScore = Math.min(
+    15,
+    Math.min(8, world.animals.length * 2) + (world.horse?.owned ? 4 : 0) + (world.chickenSumoWon ? 3 : 0)
+  );
+  const totalHearts =
+    VILLAGERS.reduce((acc, v) => acc + getNpcHearts(world, v.id), 0) +
+    HARVEST_SPRITES.reduce((acc, s) => acc + getSpriteHearts(world, s.id), 0);
+  const socialScore = Math.min(15, Math.round((totalHearts / 36) * 15));
+  const bundlesDone = COMMUNITY_BUNDLES.filter((b) => (world.bundles?.[b.id]?.length || 0) >= b.slots.length).length;
+  const villageScore = Math.min(15, bundlesDone * 2 + Math.min(7, Math.round(((world.museumDonated || []).length / 16) * 7)));
+  const maxToolLv = firstPlayer
+    ? Math.max(...Object.values(firstPlayer.toolLevels || { hoe: 0 }))
+    : 0;
+  const gearScore = Math.min(10, Math.min(6, Math.round((world.powerBerries.length / 10) * 6)) + Math.min(4, maxToolLv));
+  const homeScore = Math.min(
+    10,
+    (world.houseLevel - 1) * 3 + (world.couple.married ? 3 : 0) + (world.tvOwnedItems.length >= 2 ? 1 : 0)
+  );
+
+  const totalPct = Math.min(100, storyScore + farmScore + ranchScore + socialScore + villageScore + gearScore + homeScore);
+  const rankTitle =
+    totalPct >= 90
+      ? '👑 Legenda Abadi Our Village'
+      : totalPct >= 70
+        ? '🌟 Pahlawan Kebun & Desa'
+        : totalPct >= 45
+          ? '🌾 Penjaga Warisan Kakek'
+          : totalPct >= 20
+            ? '🌱 Petani Harapan Baru'
+            : '🐾 Pendatang Baru Kebun Senja';
+
+  return {
+    totalPct,
+    rankTitle,
+    categories: [
+      { label: '📖 Kisah Desa (5 Bab)', score: storyScore, max: 20, detail: `${world.story.completedChapters.length}/5 Bab` },
+      { label: '🌾 Pertanian & Pohon Buah', score: farmScore, max: 15, detail: `${world.totalHarvested} panen` },
+      { label: '🐎 Peternakan & Kuda', score: ranchScore, max: 15, detail: `${world.animals.length} ternak${world.horse?.owned ? ' + Kuda' : ''}` },
+      { label: '💖 Warga & Kurcaci Kebun', score: socialScore, max: 15, detail: `${totalHearts} total ❤️` },
+      { label: '🏛️ Balai Desa & Museum', score: villageScore, max: 15, detail: `${bundlesDone}/4 Bundel · ${world.museumDonated.length}/16 Museum` },
+      { label: '🍓 Power Berry & Alat', score: gearScore, max: 10, detail: `${world.powerBerries.length}/10 Berry · Alat Lv.${maxToolLv}` },
+      { label: '🏡 Rumah & Romansa', score: homeScore, max: 10, detail: `Rumah Lv.${world.houseLevel}${world.couple.married ? ' · Menikah' : ''}` },
+    ],
+  };
+}
+

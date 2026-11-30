@@ -1,18 +1,21 @@
 # 🌸 Our Village
 
-Game simulasi berkebun & hidup santai berdua ala Stardew Valley, dibuat khusus untuk dimainkan bersama pasangan secara online lewat browser (HP maupun laptop).
+Game simulasi berkebun, alur cerita hangat & hidup santai berdua ala *Harvest Moon* & *Stardew Valley*, dibuat khusus untuk dimainkan sendiri maupun bersama pasangan secara online lewat browser (HP maupun laptop).
 
-## Fitur Lengkap (v1 + v2 + v3 + v4)
-- **Co-op Online Berdua (WebRTC / PeerJS)**: Buat room dan bagikan kode (atau link undangan) — gratis tanpa server berbayar.
-- **Peternakan Hewan & Mesin Artisan (v4)**: Adopsi & beri nama **Ayam Kampung**, **Sapi Perah**, dan **Babi Lucu** di **Kandang Ternak** untuk memanen **Telur Segar**, **Susu Murni**, dan **Jamur Truffle** setiap pagi! Rakit **Mesin Mayones**, **Mesin Keju**, dan **Mesin Selai** (`K`) untuk produk artisan bernilai tinggi, plus resep dapur baru (*Omelet Keju Hangat*, *Sate Cumi Pantai*).
-- **Gua Tambang 5 Lantai & Upgrade Alat (v4)**: Jelajahi **Gua Tambang** di utara Alun-Alun Desa dengan 5 lantai tambang (Bijih **Tembaga**, **Besi**, **Emas**, & 4 Permata: *Topaz, Kecubung, Delima, Zamrud*). Lebur batangan di **Tungku Peleburan** lalu tempa **Upgrade Alat Lv.1–Lv.3** di **Bengkel Kang Joko** (Cangkul & Penyiram 3 petak → 5 petak → 3×3 AoE sekaligus + kapasitas air 30/45/60!).
-- **Dekorasi Rumah Berdua & Momen Romantis Pasangan (v4)**: Perluas *Rumah Kita* menjadi **Villa Kita Lv.2** (`16×12`), beli & tata **7 Furnitur Rumah** (karpet mawar/biru, tanaman pot, rak buku, lampu meja menyala, vas keramik, kursi kayu), adopsi peliharaan (*Miko / Kuro / Salju / Bobi*), tulis **💌 Surat Cinta** live di **💕 Buku Kita (`L`)**, abadikan **📖 Buku Kenangan**, dan rayakan **💍 Upacara Pernikahan** (+15⚡ maks energi permanen berdua!).
-- **Pantai Selatan & Festival Desa Interaktif (v4)**: Kunjungi **Pantai Selatan** di selatan Kebun Kita dengan pasir keemasan, dermaga pancing laut (**4 ikan laut baru**: *Cumi-Cumi, Gurita, Tuna, Bintang Laut*), pencarian **Kerang Mutiara / Karang Merah / Kelapa Segar** harian, dan **🔥 Api Unggun Pantai** (+15⚡ & suasana romantis), plus **🎪 Mini-Game Festival Desa** di Alun-Alun (Festival Bunga & Panen Hari 14, Pesta Lentera Senja Hari 28).
-- **Audio Cozy Lengkap (Musik Dinamis + 18 SFX)**: 5 lagu BGM CC0 yang berganti otomatis sesuai lokasi, waktu, musim, & cuaca, suara hujan ambient (hening di dalam gua tambang), 18 SFX instan, plus **slider Volume Musik & SFX**, **Ganti Lagu**, & **Tes SFX** di Menu ⚙️.
-- **4 Musim & Cuaca Hidup (v3)**: *Musim Semi*, *Musim Panas*, *Musim Gugur*, dan *Musim Dingin* (28 hari/musim, 13 jenis tanaman musiman), plus cuaca **Hujan** (otomatis menyiram semua tanaman!), **Salju**, kelopak sakura, dan daun gugur.
-- **Memancing Kolam & Laut, Dapur Kita (10 Resep), & Peti Bersama (v3–v4)**: Mini-game pancing di kolam kebun & dermaga Pantai Selatan, 10 hidangan dapur, serta **Sprinkler**, **Peti Bersama** (18 slot tersinkronisasi live), **Pagar**, **Lentera**, dan **Mesin Artisan**.
-- **Desa Hidup, 6 Warga NPC, & Papan Pesanan (v2)**: Pak Budi, Bu Siti, Kang Joko, Teh Mei, Tuan Arga, dan Rino dengan jadwal harian, sistem pertemanan 0–5❤️, hadiah ulang tahun 2×, quest bersama, dan kalender 28 hari.
-- **Simpan Otomatis (kompatibel v1/v2/v3 → v4) + Ekspor/Impor Save (`.json`)**.
+## Fitur Lengkap (v1 – v7: Edisi Warisan & Cerita Desa)
+- **📖 Alur Cerita Utama Hangat & Nostalgia (v7)**: Prolog *Surat Wasiat Kakek* + 5 Bab Cerita ber-cutscene interaktif dengan pilihan dialog, misi menyalakan **4 Cahaya Warisan Desa**, puncak **Malam Lentera di Mercusuar Pulau Kenangan**, **📈 Rapor Desa 0–100%**, dan **Mode Epilog Abadi** tanpa batas waktu stres.
+- **🌾 Sistem Klasik Harvest Moon (v7)**:
+  - **⏳ Waktu Santai Dalam Rumah**: Jam desa berhenti otomatis saat semua pemain di dalam Rumah Kita atau Rumah Kaca.
+  - **⚡ Stamina + Kelelahan (`Fatigue`) & 🍓 10 Power Berry**: Kerja ekstra tetap bisa dilakukan dengan sistem kelelahan; temukan 10 Power Berry (`+15 Max Energi` permanen) & rahasia **🥚 Telur Rebus Onsen**!
+  - **📺 TV Rumah 4 Saluran**: Ramalan Cuaca Besok, Acara Masak (buka 3 resep rahasia), Rahasia Desa, & **TV Shopping Network** (6 perlengkapan eksklusif diantar besok pagi!).
+  - **🧚 3 Kurcaci Kebun (AI Helper) & ✨ Dewi Panen**: Beri hadiah & ajak Kurcaci Biru (siram), Hijau (panen), Merah (ternak) bekerja otomatis tiap pagi + persembahan ke Altar/Kolam Dewi Panen!
+  - **🐎 Kuda Pribadi, 🐑 Domba & Mesin Benang Wol, Inkubator Telur, Lonceng Merumput, & 🐓 Mini-Game Adu Ayam (Chicken Sumo)** untuk gelar Ayam Juara (Telur 🌟 Emas).
+  - **⚒️ Tool Mastery EXP (`-20%` diskon) & Tier 4 💎 Mystrile** (`3×5` AoE & 80 air).
+- **🎬 Layar Judul Animasi, Loading Screen, 3 Slot Save, & Kustomisasi Tombol UI (v6)**: Menu Start/Load 3 slot, transisi tirai halus, editor Drag & Drop posisi/ukuran/opasitas tombol sentuh (Joystick/D-Pad + preset Nyaman/Jempol Besar/Kidal).
+- **🏝️ Pulau Kenangan, 🏛️ Museum 16 Koleksi, Balai Desa 4 Bundel, & Hutan Onsen (v5–v6)**: Perbaiki perahu untuk berlayar ke Pulau Kenangan (tanam tropis segala musim & Mercusuar Sunset), buka Rumah Kaca & Hutan Onsen, 5 Skill Lv.1–10, Boss Gua Lt.5/10 & Guild Petualang + 2 Slot Cincin, 4 Festival Musiman, Mansion Lv.3 + Wallpaper/Lantai, Album Polaroid, & Peluk/Tos/Gandengan Tangan!
+- **Co-op Online Berdua (WebRTC / PeerJS)**: Buat room dan bagikan kode (atau link undangan) — gratis tanpa server berbayar, dilengkapi Auto-Reconnect.
+- **Audio Cozy Lengkap (Musik Dinamis + 18 SFX)**: 5 lagu BGM CC0 yang berganti otomatis sesuai lokasi, waktu, musim, & cuaca, suara hujan ambient, dan 18 SFX instan.
+- **Simpan Otomatis (kompatibel v1–v6 → v7) + Ekspor/Impor Save (`.json`)**.
 - **Kontrol Keyboard + Sentuh (HP)**.
 
 ## Menjalankan Lokal
